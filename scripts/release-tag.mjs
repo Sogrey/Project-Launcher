@@ -80,7 +80,14 @@ if (cargoNext !== cargoRaw) {
   console.log(`[release:tag] synced ${cargoPath} → ${version}`);
 }
 
-const dirty = git("status", "--porcelain");
+// Do NOT trim: `--porcelain` status starts with an XY pair that may begin
+// with a space (unstaged change); trimming the whole buffer eats it on the
+// first line and corrupts path parsing.
+const dirty = execFileSync(
+  "git",
+  ["status", "--porcelain"],
+  { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+);
 if (dirty) {
   const onlyVersion = dirty
     .split(/\r?\n/)
