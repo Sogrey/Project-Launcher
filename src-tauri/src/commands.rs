@@ -28,6 +28,8 @@ lazy_static::lazy_static! {
 const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
 const LOG_FLUSH_LINES: usize = 50;
 const MAX_PATH_LEN: usize = 4096;
+/// Max length of a user-authored custom command (guards accidental paste).
+const MAX_CUSTOM_COMMAND_LEN: usize = 4096;
 /// Soft cap for all tracked scripts (dev + build + install, …).
 const MAX_RUNNING_PROCESSES: usize = 20;
 
@@ -898,6 +900,132 @@ pub fn install_project(
   StartResult {
     success: true,
     message: "依赖安装已开始".to_string(),
+    project_id,
+  }
+}
+
+/// Build a shell that runs one user-authored command inside the project dir.
+fn custom_command_shell(command: &str) -> Command {
+  #[cfg(windows)]
+  {
+    let mut cmd = Command::new("cmd");
+    // /D skips AutoRun; /C runs the command then exits. Pass the text verbatim:
+    // std's normal quoting escapes inner quotes with backslashes, which cmd.exe
+    // does not understand (e.g. `python -c "print(1)"`).
+    cmd.raw_arg(format!("/D /C {}", command));
+    cmd
+  }
+  #[cfg(not(windows))]
+  {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", command]);
+    cmd
+  }
+}
+
+/// Run an arbitrary command (beyond package.json scripts) in the project dir.
+/// It is tracked exactly like package scripts: logs, ports, stop, stop-all.
+#[tauri::command]
+pub fn start_custom_command(
+  app_handle: AppHandle,
+  path: String,
+  command: String,
+  key: String,
+) -> StartResult {
+  let key = key.trim().to_string();
+  let fallback_id = run_id_from(&path, &key);
+
+  let validated_path = match validate_dir_path(&path) {
+    Ok(p) => p,
+    Err(message) => {
+      return StartResult {
+        success: false,
+        message,
+        project_id: fallback_id,
+      };
+    }
+  };
+
+  if key == "install" || !is_listed_script_name(&key) {
+    return StartResult {
+      success: false,
+      message: "非法自定义命令标识".to_string(),
+      project_id: fallback_id,
+    };
+  }
+
+  let command = command.trim().to_string();
+  if command.is_empty() {
+    return StartResult {
+      success: false,
+      message: "请输入要执行的命令".to_string(),
+      project_id: fallback_id,
+    };
+  }
+  if command.len() > MAX_CUSTOM_COMMAND_LEN {
+    return StartResult {
+      success: false,
+      message: format!("命令过长（上限 {} 字符）", MAX_CUSTOM_COMMAND_LEN),
+      project_id: fallback_id,
+    };
+  }
+  if command.contains('\0') || command.contains('\r') || command.contains('\n') {
+    return StartResult {
+      success: false,
+      message: "命令不能包含换行或空字符，请用 && 连接多条命令".to_string(),
+      project_id: fallback_id,
+    };
+  }
+
+  let project_id = run_id_from(&path, &key);
+
+  if let Err(message) = precheck_can_start(&project_id, &key) {
+    return StartResult {
+      success: false,
+      message,
+      project_id,
+    };
+  }
+
+  let mut cmd = custom_command_shell(&command);
+  let workdir = path_to_string(&validated_path);
+  cmd.current_dir(&workdir);
+  cmd.env("FORCE_COLOR", "1");
+  cmd.stdin(Stdio::null());
+  cmd.stdout(Stdio::piped());
+  cmd.stderr(Stdio::piped());
+
+  #[cfg(windows)]
+  cmd.creation_flags(spawn_creation_flags());
+
+  #[cfg(unix)]
+  {
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+  }
+
+  let child = match cmd.spawn() {
+    Ok(c) => c,
+    Err(e) => {
+      return StartResult {
+        success: false,
+        message: format!("启动失败: {}", e),
+        project_id,
+      };
+    }
+  };
+
+  if let Err(message) = begin_tracked_process(app_handle, project_id.clone(), child) {
+    return StartResult {
+      success: false,
+      message,
+      project_id,
+    };
+  }
+
+  StartResult {
+    success: true,
+    message: "自定义命令已启动".to_string(),
     project_id,
   }
 }

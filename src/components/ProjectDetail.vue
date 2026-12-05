@@ -26,6 +26,8 @@ const selectedIdeId = ref('')
 const busyExplorer = ref(false)
 const busyIde = ref(false)
 const refreshingScripts = ref(false)
+const customCommandInput = ref('')
+const busyCustom = ref(false)
 
 const projectPackageManager = computed({
   get: (): PackageManager => packageManagerFor(props.project),
@@ -60,14 +62,16 @@ const erroredScripts = computed(() =>
 
 /** Status table rows: running + errored scripts. */
 const statusRows = computed(() => {
-  const rows: { script: string; status: 'running' | 'errored'; ports: string[] }[] = []
+  const rows: { script: string; label: string; status: 'running' | 'errored'; ports: string[] }[] = []
   const seen = new Set<string>()
 
   for (const script of runningScripts.value) {
     seen.add(script)
     const id = store.runIdFor(props.project.path, script)
+    const run = store.runningRuns.get(id)
     rows.push({
       script,
+      label: run?.label || script,
       status: 'running',
       ports: store.portsForRun(id),
     })
@@ -75,7 +79,14 @@ const statusRows = computed(() => {
 
   for (const script of erroredScripts.value) {
     if (seen.has(script)) continue
-    rows.push({ script, status: 'errored', ports: [] })
+    const id = store.runIdFor(props.project.path, script)
+    const run = store.erroredRuns.get(id)
+    rows.push({
+      script,
+      label: run?.label || script,
+      status: 'errored',
+      ports: [],
+    })
   }
 
   return rows
@@ -218,8 +229,9 @@ async function handleInstall() {
 
 async function handleStopScript(script: string) {
   try {
+    const run = store.runningRuns.get(store.runIdFor(props.project.path, script))
     await store.stopProject(props.project, script)
-    toastSuccess(`已停止 ${script}`)
+    toastSuccess(`已停止 ${run?.label || script}`)
   } catch (e) {
     toastError(e instanceof Error ? e.message : '停止失败')
   }
@@ -231,6 +243,29 @@ async function handleStopAllScripts() {
     toastSuccess('已停止全部脚本')
   } catch (e) {
     toastError(e instanceof Error ? e.message : '停止失败')
+  }
+}
+
+async function runCustomCommand(project: Project, command: string) {
+  const result = await store.startCustomCommand(project, command)
+  if (result.success) {
+    toastSuccess('自定义命令已启动')
+    if (result.project_id) store.focusRunIfIdle(result.project_id)
+  }
+  return result
+}
+
+async function handleRunCustomCommand() {
+  const command = customCommandInput.value.trim()
+  if (!command || busyCustom.value) return
+  busyCustom.value = true
+  try {
+    const result = await runCustomCommand(props.project, command)
+    if (result.success) customCommandInput.value = ''
+  } catch (e) {
+    toastError(e instanceof Error ? e.message : '启动失败')
+  } finally {
+    busyCustom.value = false
   }
 }
 
@@ -356,7 +391,7 @@ async function handleRemove() {
               </thead>
               <tbody>
                 <tr v-for="row in statusRows" :key="row.script">
-                  <td class="col-cmd">{{ row.script }}</td>
+                  <td class="col-cmd" :title="row.label">{{ row.label }}</td>
                   <td>
                     <span class="status-pill" :class="row.status">
                       {{ row.status === 'running' ? '运行中' : '异常' }}
@@ -465,6 +500,29 @@ async function handleRemove() {
                 }}
               </button>
             </div>
+          </div>
+        </div>
+
+        <div class="section">
+          <h3 class="section-title">自定义命令</h3>
+          <p class="section-hint">
+            用于 package.json 之外的一次性命令（初始化、脚手架、全局安装等），在项目目录下执行；不会保存到项目配置。运行后可在上方「运行状态」停止，日志在右侧查看
+          </p>
+          <div class="custom-command-input-row">
+            <input
+              v-model="customCommandInput"
+              class="custom-command-input"
+              placeholder="例如 pnpm dlx shadcn@latest init"
+              spellcheck="false"
+              @keyup.enter="handleRunCustomCommand"
+            />
+            <button
+              class="custom-command-run-btn"
+              :disabled="busyCustom || !customCommandInput.trim()"
+              @click="handleRunCustomCommand"
+            >
+              {{ busyCustom ? '启动中…' : '运行' }}
+            </button>
           </div>
         </div>
       </div>
@@ -783,6 +841,9 @@ async function handleRemove() {
   font-weight: 600;
   font-family: inherit;
   white-space: nowrap;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .col-action {
@@ -1046,5 +1107,54 @@ async function handleRemove() {
   .detail-panel {
     width: 100vw;
   }
+}
+
+.custom-command-input-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.custom-command-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  background: rgba(12, 22, 40, 0.8);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 6px;
+  color: #e8f1ff;
+  font-size: 12px;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  outline: none;
+}
+
+.custom-command-input:focus {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.custom-command-input::placeholder {
+  color: rgba(186, 210, 240, 0.3);
+}
+
+.custom-command-run-btn {
+  flex-shrink: 0;
+  padding: 8px 16px;
+  background: rgba(56, 189, 248, 0.18);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.custom-command-run-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.28);
+}
+
+.custom-command-run-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 </style>

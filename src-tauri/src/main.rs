@@ -21,6 +21,7 @@ fn main() {
       commands::detect_package_manager,
       commands::start_project,
       commands::install_project,
+      commands::start_custom_command,
       commands::stop_project,
       commands::stop_scripts_for_path,
       commands::stop_all_projects,

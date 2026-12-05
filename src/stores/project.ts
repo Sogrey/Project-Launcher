@@ -104,6 +104,18 @@ export function isListedScriptName(name: string): boolean {
   return RUNNABLE_SCRIPT_RE.test(name.trim())
 }
 
+const MAX_CUSTOM_LABEL_LEN = 48
+const MAX_CUSTOM_COMMAND_LEN = 4096
+
+/** Short single-line label for a one-off command run (display only). */
+export function defaultCustomCommandLabel(command: string): string {
+  const oneLine = command.replace(/\s+/g, ' ').trim()
+  if (!oneLine) return '自定义命令'
+  return oneLine.length > MAX_CUSTOM_LABEL_LEN
+    ? `${oneLine.slice(0, MAX_CUSTOM_LABEL_LEN - 1)}…`
+    : oneLine
+}
+
 export function sanitizeProjectScripts(project: Project): Project {
   return {
     ...project,
@@ -121,6 +133,8 @@ export interface RunningRun {
   runId: string
   project: Project
   script: string
+  /** Display label for one-off custom commands (absent for package scripts). */
+  label?: string
   packageManager: PackageManager
   /** Bumped on each start; used to ignore stale stop events after restart. */
   epoch: number
@@ -130,6 +144,8 @@ export interface ErroredRun {
   runId: string
   project: Project
   script: string
+  /** Display label for one-off custom commands (absent for package scripts). */
+  label?: string
 }
 
 const MAX_LOG_LINES = 2000
@@ -280,6 +296,13 @@ export const useProjectStore = defineStore('project', () => {
     return [...runningRuns.value.values()]
       .filter((r) => r.project.path === path)
       .map((r) => r.script)
+  }
+
+  /** Display names of everything running for a project (script name or command label). */
+  function runningLabelsFor(path: string): string[] {
+    return [...runningRuns.value.values()]
+      .filter((r) => r.project.path === path)
+      .map((r) => r.label || r.script)
   }
 
   function hasRunningScripts(path: string): boolean {
@@ -896,6 +919,66 @@ export const useProjectStore = defineStore('project', () => {
     return requestStart(project, 'install', { kind: 'install' })
   }
 
+  function nextCustomCommandKey(): string {
+    return `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  }
+
+  /**
+   * Run a free-form command in the project directory. One-off by design:
+   * nothing is written to the project config; only the live run is tracked
+   * (logs, ports, stop/stop-all) until it exits.
+   */
+  async function startCustomCommand(project: Project, command: string) {
+    const trimmed = command.trim()
+    if (!trimmed) {
+      toastWarning('请输入要执行的命令')
+      return { success: false, message: '', project_id: '' }
+    }
+    if (trimmed.length > MAX_CUSTOM_COMMAND_LEN) {
+      toastWarning(`命令过长（上限 ${MAX_CUSTOM_COMMAND_LEN} 字符）`)
+      return { success: false, message: '', project_id: '' }
+    }
+    if (/[\r\n\0]/.test(trimmed)) {
+      toastWarning('命令不能包含换行，请用 && 连接多条命令')
+      return { success: false, message: '', project_id: '' }
+    }
+
+    let key = nextCustomCommandKey()
+    while (projects.value.some((p) => p.scripts.some(([name]) => name === key))) {
+      key = nextCustomCommandKey()
+    }
+    const label = defaultCustomCommandLabel(trimmed)
+    const runId = runIdFor(project.path, key)
+    try {
+      const result = await invoke<{ success: boolean; message: string; project_id: string }>(
+        'start_custom_command',
+        { path: project.path, command: trimmed, key }
+      )
+      if (result.success) {
+        erroredRuns.value.delete(runId)
+        const id = result.project_id || runId
+        const epoch = nextEpoch(id)
+        runningRuns.value.set(id, {
+          runId: id,
+          project,
+          script: key,
+          label,
+          packageManager: packageManagerFor(project),
+          epoch,
+        })
+        runLogs.value.set(id, [])
+        todayStartCount.value += 1
+      } else if (result.message && result.message !== '已取消') {
+        toastError(result.message || '启动失败')
+      }
+      return result
+    } catch (err) {
+      const message = errorMessage(err)
+      toastError(`启动失败: ${message}`)
+      return { success: false, message, project_id: '' }
+    }
+  }
+
   async function stopProject(project: Project, script: string) {
     // Cancel queue entry if not running yet.
     if (isScriptQueued(project.path, script) && !isScriptRunning(project.path, script)) {
@@ -1017,6 +1100,7 @@ export const useProjectStore = defineStore('project', () => {
         runId,
         project: exitedRun.project,
         script: exitedRun.script,
+        label: exitedRun.label,
       })
     } else {
       clearRunRuntime(runId)
@@ -1133,6 +1217,8 @@ export const useProjectStore = defineStore('project', () => {
     clearSelection,
     startProject,
     installProject,
+    startCustomCommand,
+    runningLabelsFor,
     stopProject,
     restartProject,
     stopAllProjects,

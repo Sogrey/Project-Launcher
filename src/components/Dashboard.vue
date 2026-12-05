@@ -37,7 +37,7 @@ const focusedMeta = computed(() => {
   if (running) {
     return {
       name: running.project.name,
-      script: running.script,
+      label: running.label || running.script,
       kind: 'running' as const,
     }
   }
@@ -45,7 +45,7 @@ const focusedMeta = computed(() => {
   if (errored) {
     return {
       name: errored.project.name,
-      script: errored.script,
+      label: errored.label || errored.script,
       kind: 'errored' as const,
     }
   }
@@ -59,7 +59,7 @@ const focusedLogs = computed(() =>
 const focusedLogLabel = computed(() => {
   if (!focusedMeta.value) return ''
   const tag = focusedMeta.value.kind === 'errored' ? '异常' : ''
-  const base = `${focusedMeta.value.name} / ${focusedMeta.value.script}`
+  const base = `${focusedMeta.value.name} / ${focusedMeta.value.label}`
   return tag ? `${base} · ${tag}` : base
 })
 
@@ -249,8 +249,7 @@ function getRunPorts(runId: string) {
 }
 
 function runningScriptsLabel(project: Project) {
-  const scripts = store.runningScriptsFor(project.path)
-  return scripts.length ? scripts.join(', ') : ''
+  return store.runningLabelsFor(project.path).join(', ')
 }
 
 async function handleStopAll() {
@@ -264,8 +263,9 @@ async function handleStopAll() {
 
 async function handleStopProject(project: Project, script: string) {
   try {
+    const run = store.runningRuns.get(store.runIdFor(project.path, script))
     await store.stopProject(project, script)
-    toastSuccess(`已停止 ${project.name} / ${script}`)
+    toastSuccess(`已停止 ${project.name} / ${run?.label || script}`)
   } catch {
     // store already shows error
   }
@@ -449,7 +449,7 @@ function handleClearError(runId: string) {
             </div>
             <p class="project-path">{{ run.project.path }}</p>
             <div class="running-info">
-              <span class="current-script">脚本: {{ run.script }}</span>
+              <span class="current-script">脚本: {{ run.label || run.script }}</span>
               <div v-if="getRunPorts(run.runId).length > 0" class="ports">
                 <button
                   v-for="port in getRunPorts(run.runId)"
@@ -548,7 +548,7 @@ function handleClearError(runId: string) {
             >
               <div class="error-main">
                 <span class="error-name">{{ run.project.name }}</span>
-                <span class="error-script">{{ run.script }}</span>
+                <span class="error-script">{{ run.label || run.script }}</span>
               </div>
               <button
                 class="dismiss-btn"
@@ -1298,6 +1298,10 @@ function handleClearError(runId: string) {
   font-size: 11px;
   color: var(--accent-mint);
   font-weight: 500;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ports {
