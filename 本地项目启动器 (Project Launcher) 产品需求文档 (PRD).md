@@ -7,7 +7,7 @@
 | **目标用户** | 经常在本地同时启动多个 Node.js / 前端项目的开发者 |
 | **技术栈** | Vue 3 + TypeScript + Pinia + Vite · Tauri 2 + Rust · xterm.js · tauri-plugin-store |
 | **UI** | 深色科技风（网格底纹），三栏看板 |
-| **当前交付** | 应用版本 **1.0.0**（功能以本文「已实现」为准） |
+| **当前交付** | 应用版本 **1.3.0**（功能以本文「已实现」为准） |
 
 ---
 
@@ -73,13 +73,15 @@
 | ID | 需求 | 状态 | 说明 |
 |----|------|------|------|
 | 3.1 | 点击左侧项目打开右侧抽屉 | ✅ | |
-| 3.2 | 运行状态表（运行中 / 异常脚本） | ✅ | 停止 / 清除 |
+| 3.2 | 运行状态表（运行中 / 等待中 / 已停止） | ✅ | 红黄绿指示灯；图标按钮（停止/取消排队/清除）；排队任务入表 |
 | 3.3 | 包管理器选择 + install | ✅ | 按项目：`package.json#packageManager` → 锁文件 → 默认 npm；可手动改并持久化 |
-| 3.4 | 脚本启停 / 重启（可并行） | ✅ | |
+| 3.4 | 脚本启停 / 重启（可并行） | ✅ | 图标按钮（▶ / ■ / ⟳ / ✕） |
 | 3.5 | 停止该项目全部脚本 | ✅ | |
 | 3.6 | 在资源管理器中打开项目目录 | ✅ | |
 | 3.7 | 用已安装 IDE 打开项目 | ✅ | 见 §5 |
 | 3.8 | 抽屉内嵌日志 | ⬜ | 刻意不做；日志在主界面右侧 |
+| 3.9 | 自定义命令（一次性、不落盘） | ✅ | package.json/Cargo.toml 之外任意命令；复用日志/端口/停止机制 |
+| 3.10 | 项目类型徽标与标签 | ✅ | 开发框架类型：Rust、Vue、Next、React、Node.js 等；详情页附框架·包管理器/构建工具 |
 
 ### 4. 进程与运行模型
 
@@ -97,6 +99,8 @@
 | 4.7 | 日志批量刷到前端（时间窗 / 行数） | ✅ | ~200ms / 50 行 |
 | 4.8 | 从该脚本日志提取端口并跳转浏览器 | ✅ | 按 run 隔离 |
 | 4.9 | 应用重启后自动恢复上次运行中的进程 | ⬜ | V2 |
+| 4.10 | Rust 项目运行（cargo） | ✅ | `Cargo.toml`（且无 `package.json`）识别为 Rust：run / run --release（不限流）+ check / build / build --release / clippy / test（限流）；install ⇒ `cargo fetch` |
+| 4.11 | 目录扫描跳过 `target` | ✅ | Rust 构建产物目录不入扫描 |
 
 ### 5. 日志体验
 
@@ -162,13 +166,17 @@
 
 ## 六、版本规划（修订）
 
-### 已交付 · V1.0（当前）
+### 已交付 · V1.0 → V1.3
 
 * 命名多工作区 + 项目导入/拖拽排序  
-* 三栏看板（项目列表 \| 运行中 \| 日志/异常）  
+* 三栏看板（项目列表 | 运行中 | 日志/异常）
 * 多脚本并行、install、一键全停、托盘常驻  
 * xterm 彩色日志、端口跳转、异常回看  
 * 打开目录 + 检测并用 IDE 打开  
+* build 并发队列 + 内存监控 + 低优先级（v1.1）
+* 一次性自定义命令（v1.2）
+* Rust 项目启动支持（cargo 任务集 / fetch / 限流归类）（v1.2）
+* 运行状态指示灯 + 图标按钮 + 项目类型徽标（v1.3）
 
 ### 规划 · V1.x / V2.0
 
@@ -176,8 +184,30 @@
 * 日志搜索 / 错误高亮  
 * 开机自启；可选「重启后恢复运行中任务」  
 * 「今日启动」跨日持久化  
-* bun；非 Node 技术栈  
 * （可选）首次使用引导页  
+
+### 规划 · 多类型项目支持（V2 主线）
+
+现状：Node.js（`package.json`）与 Rust（`Cargo.toml`）两类已交付（v1.2.x 起）。扩展按批次推进，采用 **类型注册表 + 适配器** 架构，每类项目自成模块、互不耦合：
+
+| 批次 | 类型 | 识别特征 | 任务集 | 备注 |
+|------|------|----------|--------|------|
+| P1 | Python（uv） | `pyproject.toml` / `requirements.txt` | `uv run` / `uv sync` / pytest | 徽标 Python；检测 `.venv` 指向的解释器 |
+| P1 | Go | `go.mod` | `go run .` / `go build` / `go test ./...` | build/test 走限流 |
+| P1 | Java · Maven | `pom.xml` | `mvn spring-boot:run` / `mvn package` / `mvn test` | run 任务可从启动类推断 |
+| P1 | Java · Gradle | `build.gradle(.kts)` | `gradlew bootRun` / `gradlew build` | 用项目自带 gradlew，不依赖全局安装 |
+| P2 | .NET | `*.csproj` / `*.sln` | `dotnet run` / `dotnet build` / `dotnet test` | |
+| P2 | Deno / Bun | `deno.json` / `bunfig.toml` | `deno task <t>` / `bun run <t>` | 复用 Node 任务解析模式 |
+| P3 | Flutter/Dart | `pubspec.yaml` | `flutter build` / `dart run` | `flutter run` 需选设备，缓做 |
+| P3 | C/C++ · CMake | `CMakeLists.txt` | `cmake --build` | 无统一 run 命令，仅构建类 |
+| 暂缓 | 前后端混合 monorepo | workspace 多 manifest | — | 需项目内子项目选择，改动面大 |
+
+**架构原则（接入第三类前先重构到位）：**
+
+- **后端**：`src-tauri/src/project_kinds/` 下每类一个模块（`node.rs` / `rust.rs` / `python.rs` …），各自导出 `detect(dir)` / `tasks()` / `spawn_args(script)` / `is_heavy(script)` 四个能力；`commands.rs` 退化为 IPC 薄壳，按注册表固定顺序探测（node > rust > …），避免类型互抢
+- **前端**：`ProjectDetail.vue` 拆为编排壳 + `kinds/` 子组件（`NodeKind.vue` / `RustKind.vue` …），按 `projectType` 动态挂载；公共区块（运行状态表、自定义命令、路径操作、IDE）保持一份，不随类型增加重复
+- 类型徽标与标签（如 Vue 黄 / Rust 橙 / Python 蓝）作为各 kind 的静态元数据导出，新增类型不再修改公共代码；徽标口径统一为**开发框架类型**（Rust、Vue、Python、Java/Maven、Java/Gradle、Deno、Bun 等），非编程语言代号
+- 进程管理（spawn / 进程树停止 / 日志 / 端口提取 / 重型任务排队）保持全局唯一实现，**严禁各类型自带一套**——拆分只拆「任务定义与呈现」，不拆「运行时行为」
 
 ---
 
