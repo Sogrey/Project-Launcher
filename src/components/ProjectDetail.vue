@@ -4,6 +4,8 @@ import { invoke } from '@tauri-apps/api/core'
 import {
   useProjectStore,
   packageManagerFor,
+  projectTypeBadge,
+  projectTypeLabel,
   type PackageManager,
   type Project,
 } from '@/stores/project'
@@ -38,6 +40,7 @@ const projectPackageManager = computed({
 
 const runningScripts = computed(() => store.runningScriptsFor(props.project.path))
 const isAnyRunning = computed(() => runningScripts.value.length > 0)
+const isRust = computed(() => props.project.projectType === 'rust')
 const selectedIdeLabel = computed(() => {
   const ide = store.installedIdes.find((i) => i.id === selectedIdeId.value)
   return ide?.name ?? 'IDE'
@@ -60,9 +63,15 @@ const erroredScripts = computed(() =>
     .map((run) => run.script),
 )
 
-/** Status table rows: running + errored scripts. */
+/** Status table rows: running + queued + errored scripts. */
 const statusRows = computed(() => {
-  const rows: { script: string; label: string; status: 'running' | 'errored'; ports: string[] }[] = []
+  const rows: {
+    script: string
+    label: string
+    status: 'running' | 'queued' | 'errored'
+    statusText: string
+    ports: string[]
+  }[] = []
   const seen = new Set<string>()
 
   for (const script of runningScripts.value) {
@@ -73,7 +82,20 @@ const statusRows = computed(() => {
       script,
       label: run?.label || script,
       status: 'running',
+      statusText: '运行中',
       ports: store.portsForRun(id),
+    })
+  }
+
+  for (const item of store.heavyQueue) {
+    if (item.project.path !== props.project.path || seen.has(item.script)) continue
+    seen.add(item.script)
+    rows.push({
+      script: item.script,
+      label: item.script,
+      status: 'queued',
+      statusText: '等待中',
+      ports: [],
     })
   }
 
@@ -85,6 +107,7 @@ const statusRows = computed(() => {
       script,
       label: run?.label || script,
       status: 'errored',
+      statusText: '已停止',
       ports: [],
     })
   }
@@ -315,6 +338,14 @@ async function handleRemove() {
           <div class="project-title-block">
             <div class="title-row">
               <h2 class="project-name">{{ project.name }}</h2>
+              <span
+                class="type-badge"
+                :class="project.projectType === 'rust' ? 'rust' : 'node'"
+                :title="projectTypeBadge(project) + ' 项目'"
+              >
+                {{ projectTypeBadge(project) }}
+              </span>
+              <span class="type-arch-label">{{ projectTypeLabel(project) }}</span>
               <button
                 v-if="isAnyRunning"
                 class="action-btn stop header-stop-all"
@@ -384,7 +415,7 @@ async function handleRemove() {
               <thead>
                 <tr>
                   <th>命令</th>
-                  <th>运行状态</th>
+                  <th>状态</th>
                   <th>访问地址</th>
                   <th>操作</th>
                 </tr>
@@ -392,10 +423,8 @@ async function handleRemove() {
               <tbody>
                 <tr v-for="row in statusRows" :key="row.script">
                   <td class="col-cmd" :title="row.label">{{ row.label }}</td>
-                  <td>
-                    <span class="status-pill" :class="row.status">
-                      {{ row.status === 'running' ? '运行中' : '异常' }}
-                    </span>
+                  <td class="col-status">
+                    <span class="status-light" :class="row.status" :title="row.statusText"></span>
                   </td>
                   <td>
                     <div class="col-url">
@@ -415,17 +444,27 @@ async function handleRemove() {
                   <td class="col-action">
                     <button
                       v-if="row.status === 'running'"
-                      class="table-stop-btn"
+                      class="icon-btn danger"
+                      title="停止"
                       @click="handleStopScript(row.script)"
                     >
-                      停止
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+                    </button>
+                    <button
+                      v-else-if="row.status === 'queued'"
+                      class="icon-btn warn"
+                      title="取消排队"
+                      @click="store.cancelQueued(project.path, row.script)"
+                    >
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
                     </button>
                     <button
                       v-else
-                      class="table-clear-btn"
+                      class="icon-btn muted"
+                      title="清除记录"
                       @click="store.clearError(store.runIdFor(project.path, row.script))"
                     >
-                      清除
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
                     </button>
                   </td>
                 </tr>
@@ -438,22 +477,37 @@ async function handleRemove() {
         </div>
 
         <div class="section">
-          <h3 class="section-title">包管理器</h3>
-          <p class="section-hint">优先读取 package.json 的 packageManager；否则看锁文件；都没有则默认 npm</p>
-          <div class="pm-selector">
-            <select v-model="projectPackageManager" class="pm-select-native">
-              <option value="npm">npm</option>
-              <option value="pnpm">pnpm</option>
-              <option value="yarn">yarn</option>
-            </select>
-          </div>
-          <button
-            class="install-btn"
-            :class="{ running: isScriptRunning('install') }"
-            @click="handleInstall"
-          >
-            {{ isScriptRunning('install') ? '停止安装' : `${projectPackageManager} install` }}
-          </button>
+          <h3 class="section-title">{{ isRust ? '构建工具' : '包管理器' }}</h3>
+          <template v-if="isRust">
+            <p class="section-hint">
+              Rust 项目 · Cargo；任务（run / check / build / clippy / test 等）见下方列表，build·check 类同样受限流排队
+            </p>
+            <button
+              class="install-btn"
+              :class="{ running: isScriptRunning('install') }"
+              title="下载依赖，不编译（cargo fetch）"
+              @click="handleInstall"
+            >
+              {{ isScriptRunning('install') ? '停止 fetch' : 'cargo fetch · 下载依赖' }}
+            </button>
+          </template>
+          <template v-else>
+            <p class="section-hint">优先读取 package.json 的 packageManager；否则看锁文件；都没有则默认 npm</p>
+            <div class="pm-selector">
+              <select v-model="projectPackageManager" class="pm-select-native">
+                <option value="npm">npm</option>
+                <option value="pnpm">pnpm</option>
+                <option value="yarn">yarn</option>
+              </select>
+            </div>
+            <button
+              class="install-btn"
+              :class="{ running: isScriptRunning('install') }"
+              @click="handleInstall"
+            >
+              {{ isScriptRunning('install') ? '停止安装' : `${projectPackageManager} install` }}
+            </button>
+          </template>
         </div>
 
         <div class="section">
@@ -462,14 +516,18 @@ async function handleRemove() {
             <button
               class="refresh-scripts-btn"
               :disabled="refreshingScripts"
-              title="重新读取 package.json 中的脚本"
+              :title="isRust ? '重新读取 Cargo.toml' : '重新读取 package.json 中的脚本'"
               @click="handleRefreshScripts"
             >
               {{ refreshingScripts ? '刷新中…' : '刷新' }}
             </button>
           </div>
           <p class="section-hint">
-            可同时启动多个脚本；仅 build 类有并发上限（默认 {{ store.heavyConcurrencyLimit }}，超出排队）。dev/start 等不限。日志在右侧查看
+            {{
+              isRust
+                ? 'Rust 常用 cargo 任务；run 类不限流，build / check / clippy 类超出并发自动排队。日志在右侧查看'
+                : `可同时启动多个脚本；仅 build 类有并发上限（默认 ${store.heavyConcurrencyLimit}，超出排队）。dev/start 等不限。日志在右侧查看`
+            }}
           </p>
           <div class="script-list">
             <div
@@ -485,19 +543,23 @@ async function handleRemove() {
               <span class="script-value">{{ value }}</span>
               <button
                 v-if="isScriptRunning(name) && name !== 'install'"
-                class="script-restart-btn"
+                class="icon-btn"
+                title="重启"
                 @click="handleRestart(name)"
               >
-                重启
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               </button>
               <button
-                class="script-action-btn"
+                class="icon-btn"
                 :class="{ running: isScriptRunning(name), queued: isScriptQueued(name) }"
+                :title="
+                  isScriptRunning(name) ? '停止' : isScriptQueued(name) ? '取消排队' : '启动'
+                "
                 @click="handleScriptClick(name)"
               >
-                {{
-                  isScriptRunning(name) ? '停止' : isScriptQueued(name) ? '取消排队' : '启动'
-                }}
+                <svg v-if="isScriptRunning(name)" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+                <svg v-else-if="isScriptQueued(name)" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+                <svg v-else width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
               </button>
             </div>
           </div>
@@ -506,7 +568,7 @@ async function handleRemove() {
         <div class="section">
           <h3 class="section-title">自定义命令</h3>
           <p class="section-hint">
-            用于 package.json 之外的一次性命令（初始化、脚手架、全局安装等），在项目目录下执行；不会保存到项目配置。运行后可在上方「运行状态」停止，日志在右侧查看
+            用于常规脚本之外的一次性命令（初始化、脚手架、全局安装等），在项目目录下执行；不会保存到项目配置。运行后可在上方「运行状态」停止，日志在右侧查看
           </p>
           <div class="custom-command-input-row">
             <input
@@ -612,6 +674,32 @@ async function handleRemove() {
   font-weight: 600;
   color: #e8f1ff;
   margin: 0;
+}
+
+.type-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  border-radius: 3px;
+  line-height: 1.4;
+  border: 1px solid rgba(247, 223, 30, 0.4);
+  background: rgba(247, 223, 30, 0.1);
+  color: #f7df1e;
+  user-select: none;
+}
+
+.type-badge.rust {
+  border-color: rgba(251, 146, 60, 0.45);
+  background: rgba(251, 146, 60, 0.12);
+  color: #fb923c;
+}
+
+.type-arch-label {
+  font-size: 12px;
+  color: rgba(186, 210, 240, 0.55);
+  letter-spacing: 0.02em;
 }
 
 .header-remove {
@@ -824,6 +912,7 @@ async function handleRemove() {
   letter-spacing: 0.06em;
   background: rgba(56, 189, 248, 0.06);
   border-bottom: 1px solid rgba(56, 189, 248, 0.14);
+  white-space: nowrap;
 }
 
 .status-table td {
@@ -851,34 +940,97 @@ async function handleRemove() {
   width: 1%;
 }
 
-.table-stop-btn {
-  padding: 4px 12px;
-  background: rgba(251, 113, 133, 0.2);
+.col-status {
+  white-space: nowrap;
+  width: 1%;
+}
+
+/* Indicator lights: green = running, red = stopped, yellow = queued */
+.status-light {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #64748b;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.status-light.running {
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.65);
+  animation: pulse-light 2s infinite;
+}
+
+.status-light.errored {
+  background: #fb7185;
+  box-shadow: 0 0 8px rgba(251, 113, 133, 0.6);
+}
+
+.status-light.queued {
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.55);
+  animation: pulse-light 1.6s infinite;
+}
+
+@keyframes pulse-light {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* Compact icon buttons shared by status table and script list */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-family: inherit;
+}
+
+.icon-btn:hover {
+  background: rgba(56, 189, 248, 0.26);
+}
+
+.icon-btn.danger,
+.icon-btn.running {
+  border-color: rgba(251, 113, 133, 0.4);
+  background: rgba(251, 113, 133, 0.16);
   color: #fb7185;
-  border: 1px solid rgba(251, 113, 133, 0.35);
-  border-radius: 4px;
-  font-size: 12px;
-  cursor: pointer;
-  font-family: inherit;
 }
 
-.table-stop-btn:hover {
-  background: rgba(251, 113, 133, 0.35);
+.icon-btn.danger:hover,
+.icon-btn.running:hover {
+  background: rgba(251, 113, 133, 0.28);
 }
 
-.table-clear-btn {
-  padding: 4px 12px;
-  background: rgba(148, 163, 184, 0.12);
+.icon-btn.warn,
+.icon-btn.queued {
+  border-color: rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.14);
+  color: #fbbf24;
+}
+
+.icon-btn.warn:hover,
+.icon-btn.queued:hover {
+  background: rgba(251, 191, 36, 0.24);
+}
+
+.icon-btn.muted {
+  border-color: rgba(148, 163, 184, 0.3);
+  background: rgba(148, 163, 184, 0.1);
   color: #94a3b8;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  border-radius: 4px;
-  font-size: 12px;
-  cursor: pointer;
-  font-family: inherit;
 }
 
-.table-clear-btn:hover {
-  background: rgba(148, 163, 184, 0.22);
+.icon-btn.muted:hover {
+  background: rgba(148, 163, 184, 0.2);
   color: #e8f1ff;
 }
 
@@ -887,24 +1039,6 @@ async function handleRemove() {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
-}
-
-.status-pill {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.status-pill.running {
-  background: rgba(52, 211, 153, 0.15);
-  color: #34d399;
-}
-
-.status-pill.errored {
-  background: rgba(251, 113, 133, 0.15);
-  color: #fb7185;
 }
 
 .url-empty {
@@ -1057,50 +1191,6 @@ async function handleRemove() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.script-restart-btn {
-  padding: 4px 10px;
-  background: rgba(56, 189, 248, 0.12);
-  color: #38bdf8;
-  border: 1px solid rgba(56, 189, 248, 0.3);
-  border-radius: 4px;
-  font-size: 12px;
-  cursor: pointer;
-  flex-shrink: 0;
-  font-family: inherit;
-}
-
-.script-restart-btn:hover {
-  background: rgba(56, 189, 248, 0.22);
-}
-
-.script-action-btn {
-  padding: 4px 12px;
-  background: rgba(56, 189, 248, 0.2);
-  color: #38bdf8;
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  border-radius: 4px;
-  font-size: 12px;
-  cursor: pointer;
-  flex-shrink: 0;
-  font-family: inherit;
-}
-
-.script-action-btn:hover {
-  background: rgba(56, 189, 248, 0.32);
-}
-
-.script-action-btn.running {
-  background: rgba(251, 113, 133, 0.18);
-  color: #fb7185;
-  border-color: rgba(251, 113, 133, 0.4);
-}
-
-.script-action-btn.queued {
-  background: rgba(251, 191, 36, 0.16);
-  color: #fbbf24;
-  border-color: rgba(251, 191, 36, 0.4);
 }
 
 @media (max-width: 640px) {

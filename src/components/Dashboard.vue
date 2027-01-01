@@ -4,9 +4,10 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { open as openUrl } from '@tauri-apps/plugin-shell'
 import {
   useProjectStore,
-  type Project,
+  projectTypeBadge,
   MIN_HEAVY_CONCURRENCY,
   MAX_HEAVY_CONCURRENCY,
+  type Project,
 } from '@/stores/project'
 import ProjectDetail from './ProjectDetail.vue'
 import LogPanel from './LogPanel.vue'
@@ -389,6 +390,13 @@ function handleClearError(runId: string) {
                 :class="store.hasRunningScripts(project.path) ? 'running' : 'stopped'"
               ></span>
               <h3 class="project-name">{{ project.name }}</h3>
+              <span
+                class="type-badge"
+                :class="project.projectType === 'rust' ? 'rust' : 'node'"
+                :title="projectTypeBadge(project) + ' 项目'"
+              >
+                {{ projectTypeBadge(project) }}
+              </span>
               <button
                 v-if="store.hasRunningScripts(project.path)"
                 class="tile-stop-all"
@@ -1268,6 +1276,26 @@ function handleClearError(runId: string) {
   white-space: nowrap;
 }
 
+.type-badge {
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  line-height: 1.5;
+  border: 1px solid rgba(247, 223, 30, 0.4);
+  background: rgba(247, 223, 30, 0.1);
+  color: #f7df1e;
+  user-select: none;
+}
+
+.type-badge.rust {
+  border-color: rgba(251, 146, 60, 0.45);
+  background: rgba(251, 146, 60, 0.12);
+  color: #fb923c;
+}
+
 .project-path {
   font-size: 11px;
   color: var(--text-muted);
@@ -1330,6 +1358,12 @@ function handleClearError(runId: string) {
 .script-count {
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.stopped-info .type-arch {
+  font-size: 10px;
+  color: rgba(186, 210, 240, 0.5);
+  letter-spacing: 0.02em;
 }
 
 .dismiss-btn {
