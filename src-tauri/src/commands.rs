@@ -23,6 +23,8 @@ lazy_static::lazy_static! {
   static ref PORT_URL_RE: Regex =
     Regex::new(r"(?i)(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{2,5})").unwrap();
   static ref PORT_FALLBACK_RE: Regex = Regex::new(r":(\d{4,5})\b").unwrap();
+  // First `name = "…"` key in Cargo.toml (the [package] section in practice).
+  static ref CARGO_NAME_RE: Regex = Regex::new(r#"(?m)^\s*name\s*=\s*\"([^\"]+)\""#).unwrap();
 }
 
 const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
@@ -307,7 +309,7 @@ fn is_listed_script_name(name: &str) -> bool {
 }
 
 fn is_valid_package_manager(pm: &str) -> bool {
-  matches!(pm, "npm" | "pnpm" | "yarn")
+  matches!(pm, "npm" | "pnpm" | "yarn" | "cargo")
 }
 
 fn strip_ansi(input: &str) -> String {
@@ -340,6 +342,8 @@ fn pm_program(package_manager: &str) -> &'static str {
     match package_manager {
       "pnpm" => "pnpm.cmd",
       "yarn" => "yarn.cmd",
+      // cargo.exe resolves via PATHEXT without the .cmd shim npm/pnpm need.
+      "cargo" => "cargo",
       _ => "npm.cmd",
     }
   }
@@ -348,6 +352,7 @@ fn pm_program(package_manager: &str) -> &'static str {
     match package_manager {
       "pnpm" => "pnpm",
       "yarn" => "yarn",
+      "cargo" => "cargo",
       _ => "npm",
     }
   }
@@ -422,12 +427,59 @@ fn default_package_manager() -> String {
   "npm".to_string()
 }
 
+fn default_project_type() -> String {
+  "node".to_string()
+}
+
+/// Fixed cargo task catalogue shown as the "script list" for Rust projects.
+/// Keys must satisfy SCRIPT_RE (they become part of runId);
+/// values are the display command. Mirror of `cargo_script_args`.
+fn rust_script_actions() -> Vec<(String, String)> {
+  vec![
+    ("run".to_string(), "cargo run".to_string()),
+    ("run-release".to_string(), "cargo run --release".to_string()),
+    ("check".to_string(), "cargo check".to_string()),
+    ("build".to_string(), "cargo build".to_string()),
+    (
+      "build-release".to_string(),
+      "cargo build --release".to_string()
+    ),
+    ("clippy".to_string(), "cargo clippy".to_string()),
+    ("test".to_string(), "cargo test".to_string()),
+  ]
+}
+
+/// Map a rust task key to `cargo` args (mirror of `rust_script_actions`).
+fn cargo_script_args(script: &str) -> Option<Vec<&'static str>> {
+  match script {
+    "run" => Some(vec!["run"]),
+    "run-release" => Some(vec!["run", "--release"]),
+    "check" => Some(vec!["check"]),
+    "build" => Some(vec!["build"]),
+    "build-release" => Some(vec!["build", "--release"]),
+    "clippy" => Some(vec!["clippy"]),
+    "test" => Some(vec!["test"]),
+    _ => None,
+  }
+}
+
+/// Package name from `[package] name = "…"`; falls back to the dir name.
+fn cargo_package_name(path: &Path, content: &str) -> String {
+  CARGO_NAME_RE
+    .captures(content)
+    .map(|c| c[1].to_string())
+    .unwrap_or_else(|| project_name_from_path(path))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
   pub name: String,
   pub path: String,
   pub scripts: Vec<(String, String)>,
-  /// Preferred package manager for this project (`npm` | `pnpm` | `yarn`).
+  /// Project kind: `node` (package.json) or `rust` (Cargo.toml).
+  #[serde(default = "default_project_type", rename = "projectType")]
+  pub project_type: String,
+  /// Preferred package manager for this project (`npm` | `pnpm` | `yarn` | `cargo`).
   #[serde(default = "default_package_manager", rename = "packageManager")]
   pub package_manager: String,
 }
@@ -512,13 +564,31 @@ pub(crate) fn detect_package_manager_for_dir(start: &Path) -> String {
 }
 
 fn project_from_dir(path: &Path) -> Option<Project> {
-  let scripts = parse_package_json(path)?;
-  Some(Project {
-    name: project_name_from_path(path),
-    path: path_to_string(path),
-    scripts,
-    package_manager: detect_package_manager_for_dir(path),
-  })
+  if path.join("package.json").is_file() {
+    let scripts = parse_package_json(path)?;
+    Some(Project {
+      name: project_name_from_path(path),
+      path: path_to_string(path),
+      scripts,
+      project_type: "node".to_string(),
+      package_manager: detect_package_manager_for_dir(path),
+    })
+  } else if path.join("Cargo.toml").is_file() {
+    // Skip cargo workspace roots without their own [package].
+    let content = std::fs::read_to_string(path.join("Cargo.toml")).ok()?;
+    if !content.contains("[package]") {
+      return None;
+    }
+    Some(Project {
+      name: cargo_package_name(path, &content),
+      path: path_to_string(path),
+      scripts: rust_script_actions(),
+      project_type: "rust".to_string(),
+      package_manager: "cargo".to_string(),
+    })
+  } else {
+    None
+  }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -558,12 +628,14 @@ fn scan_directory_recursive(dir: &Path, depth: usize, max_depth: usize) -> Vec<P
 
     if path.is_dir() {
       if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        if name == "node_modules" || name.starts_with('.') {
+        if name == "node_modules" || name == "target" || name.starts_with('.') {
           continue;
         }
       }
 
-      if path.join("package.json").exists() {
+      let has_manifest =
+        path.join("package.json").is_file() || path.join("Cargo.toml").is_file();
+      if has_manifest {
         if let Some(project) = project_from_dir(&path) {
           projects.push(project);
         }
@@ -704,10 +776,17 @@ fn reap_and_emit_exit(app: &AppHandle, project_id: &str) {
 pub fn scan_project(path: String) -> Result<Option<Project>, String> {
   let dir = validate_dir_path(&path)?;
 
-  if dir.join("package.json").exists() {
+  if dir.join("package.json").is_file() {
     return match project_from_dir(&dir) {
       Some(p) => Ok(Some(p)),
       None => Err("package.json 存在但无法解析 scripts".to_string()),
+    };
+  }
+
+  if dir.join("Cargo.toml").is_file() {
+    return match project_from_dir(&dir) {
+      Some(p) => Ok(Some(p)),
+      None => Err("Cargo.toml 存在但无法解析（缺少 [package] 段？）".to_string()),
     };
   }
 
@@ -775,6 +854,23 @@ pub fn start_project(
   let program = pm_program(&package_manager);
   let mut cmd = Command::new(program);
   match package_manager.as_str() {
+    "cargo" => {
+      let args = match cargo_script_args(&script) {
+        Some(a) => a,
+        None => {
+          return StartResult {
+            success: false,
+            message: "不支持的 cargo 任务".to_string(),
+            project_id,
+          };
+        }
+      };
+      for a in args {
+        cmd.arg(a);
+      }
+      // Cargo ignores FORCE_COLOR; use its own env switch for colorful logs.
+      cmd.env("CARGO_TERM_COLOR", "always");
+    }
     "yarn" => {
       cmd.arg(&script);
     }
@@ -861,7 +957,16 @@ pub fn install_project(
 
   let program = pm_program(&package_manager);
   let mut cmd = Command::new(program);
-  cmd.arg("install");
+  match package_manager.as_str() {
+    // Rust "install" equivalent: fetch registry deps without compiling.
+    "cargo" => {
+      cmd.arg("fetch");
+      cmd.env("CARGO_TERM_COLOR", "always");
+    }
+    _ => {
+      cmd.arg("install");
+    }
+  }
   let workdir = path_to_string(&validated_path);
   cmd.current_dir(&workdir);
   cmd.env("FORCE_COLOR", "1");

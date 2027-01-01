@@ -7,7 +7,9 @@ export interface Project {
   name: string
   path: string
   scripts: [string, string][]
-  /** Per-project preference; detected from package.json / lockfile. */
+  /** Framework kind: node (Vue/React/… via package.json) or rust (Cargo). */
+  projectType?: 'node' | 'rust'
+  /** Per-project preference; detected from package.json / Cargo.toml. */
   packageManager?: PackageManager
 }
 
@@ -56,6 +58,10 @@ export function isHeavyScript(script: string): boolean {
   if (s === 'build' || s === 'compile' || s === 'bundle' || s === 'typecheck' || s === 'tsc') {
     return true
   }
+  // Rust tasks: check / clippy / test are compile-class; run is not.
+  if (s === 'check' || s === 'clippy' || s === 'test') {
+    return true
+  }
   // e.g. build-dev, build:prod, vue-build — but not "rebuild-cache" false positives from "build" substring OK for packaging
   return s.includes('build') || s.includes('compile') || s.includes('bundle') || s.includes('typecheck')
 }
@@ -71,7 +77,7 @@ export interface InstalledIde {
   path: string
 }
 
-export type PackageManager = 'npm' | 'pnpm' | 'yarn'
+export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'cargo'
 
 const DEFAULT_PACKAGE_MANAGER: PackageManager = 'npm'
 
@@ -79,7 +85,7 @@ const DEFAULT_PACKAGE_MANAGER: PackageManager = 'npm'
 const RUNNABLE_SCRIPT_RE = /^[a-zA-Z0-9_:-]+$/
 
 export function normalizePackageManager(pm: unknown): PackageManager {
-  if (pm === 'pnpm' || pm === 'yarn' || pm === 'npm') return pm
+  if (pm === 'pnpm' || pm === 'yarn' || pm === 'npm' || pm === 'cargo') return pm
   return DEFAULT_PACKAGE_MANAGER
 }
 
@@ -117,15 +123,42 @@ export function defaultCustomCommandLabel(command: string): string {
 }
 
 export function sanitizeProjectScripts(project: Project): Project {
+  const projectType = project.projectType === 'rust' ? 'rust' : 'node'
   return {
     ...project,
-    packageManager: normalizePackageManager(project.packageManager),
+    projectType,
+    packageManager:
+      projectType === 'rust' ? 'cargo' : normalizePackageManager(project.packageManager),
     scripts: project.scripts.filter(([name]) => isListedScriptName(name)),
   }
 }
 
 export function packageManagerFor(project: Project): PackageManager {
+  if (project.projectType === 'rust') return 'cargo'
   return normalizePackageManager(project.packageManager)
+}
+
+/** Framework label shown as a badge next to the project name. */
+export function projectTypeBadge(project: Project): string {
+  if (project.projectType === 'rust') return 'Rust'
+  // Node projects: name the UI/framework stack when we can detect it,
+  // otherwise fall back to plain "Node.js".
+  const raw = project.scripts.map(([, cmd]) => `${cmd}`).join(' ')
+  if (/\bvite\b|\bvue-tsc\b/.test(raw)) return 'Vue'
+  if (/\bnext\b/.test(raw)) return 'Next'
+  if (/\bnuxt\b/.test(raw)) return 'Nuxt'
+  if (/(^|\s)react-scripts|\bvite.*react\b|\btamagui\b/.test(raw)) return 'React'
+  if (/\bangular\b|\bng serve\b/.test(raw)) return 'Angular'
+  if (/\bsvelte\b/.test(raw)) return 'Svelte'
+  if (/\bunocss\b|\bastro\b/.test(raw)) return 'Web'
+  return 'Node.js'
+}
+
+/** Long label under the detail title: framework + package manager / build tool. */
+export function projectTypeLabel(project: Project): string {
+  const pm = packageManagerFor(project)
+  if (project.projectType === 'rust') return 'Rust · Cargo'
+  return `${projectTypeBadge(project)} · ${pm}`
 }
 
 /** One running script instance (a project may have several). */
@@ -479,10 +512,16 @@ export const useProjectStore = defineStore('project', () => {
         erroredRuns.value.delete(runId)
         const id = result.project_id || runId
         const epoch = nextEpoch(id)
+        // Rust tasks read better as their full cargo command in lists/toasts.
+        const label =
+          project.projectType === 'rust'
+            ? project.scripts.find(([name]) => name === script)?.[1]
+            : undefined
         runningRuns.value.set(id, {
           runId: id,
           project,
           script,
+          label,
           packageManager: pm,
           epoch,
         })
@@ -751,7 +790,7 @@ export const useProjectStore = defineStore('project', () => {
     try {
       const result = await invoke<Project | null>('scan_project', { path })
       if (!result) {
-        toastWarning('未识别到 Node.js 项目（缺少 package.json）')
+        toastWarning('未识别到可管理的项目（缺少 package.json / Cargo.toml）')
         return
       }
       const existingIndex = projects.value.findIndex((p) => p.path === result.path)
@@ -852,7 +891,10 @@ export const useProjectStore = defineStore('project', () => {
   async function setProjectPackageManager(path: string, pm: PackageManager) {
     const idx = projects.value.findIndex((p) => p.path === path)
     if (idx < 0) return
+    // Rust projects are cargo-only; the pm selector is not rendered for them.
+    if (projects.value[idx].projectType === 'rust') return
     const next = normalizePackageManager(pm)
+    if (next === 'cargo') return
     if (projects.value[idx].packageManager === next) return
     projects.value[idx] = { ...projects.value[idx], packageManager: next }
     await persistConfig()
