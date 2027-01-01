@@ -2,12 +2,12 @@
 
 | 项目 | 内容 |
 | :--- | :--- |
-| **文档版本** | V1.1 |
+| **文档版本** | V1.2 |
 | **项目名称** | Project Launcher |
-| **目标用户** | 经常在本地同时启动多个 Node.js / 前端项目的开发者 |
+| **目标用户** | 经常在本地同时启动多个项目（前端 / Rust / Python / Go / Java）的开发者 |
 | **技术栈** | Vue 3 + TypeScript + Pinia + Vite · Tauri 2 + Rust · xterm.js · tauri-plugin-store |
 | **UI** | 深色科技风（网格底纹），三栏看板 |
-| **当前交付** | 应用版本 **1.3.0**（功能以本文「已实现」为准） |
+| **当前交付** | 应用版本 **1.3.1**（远端已发）；Go / Java 支持已合入 main，待随 **v1.4.0** 发版 |
 
 ---
 
@@ -42,8 +42,8 @@
 | 1.1 | 命名工作区（创建 / 切换 / 重命名 / 删除） | ✅ | 至少保留 1 个；默认「默认」 |
 | 1.2 | 工作区配置本地持久化 | ✅ | `tauri-plugin-store` JSON；重启恢复 |
 | 1.3 | 切换工作区前停止当前运行中的进程 | ✅ | |
-| 1.4 | 新增单个项目（含 `package.json` 的目录） | ✅ | |
-| 1.5 | 从根目录递归扫描并导入当前工作区 | ✅ | 深度约 3；识别 `package.json` |
+| 1.4 | 新增单个项目（含已支持 manifest 的目录） | ✅ | package.json / Cargo.toml / pyproject.toml / go.mod / pom.xml / build.gradle(.kts) 等 |
+| 1.5 | 从根目录递归扫描并导入当前工作区 | ✅ | 深度约 3；识别全部已注册 manifest（由类型注册表统一供出） |
 | 1.6 | 从工作区移除项目（不解绑磁盘文件） | ✅ | 确认框；运行中先停 |
 | 1.7 | 解析 `package.json` scripts | ✅ | |
 | 1.8 | 过滤伪注释脚本（`//`、`#`、`@` 等） | ✅ | 前后端规则一致 |
@@ -81,7 +81,7 @@
 | 3.7 | 用已安装 IDE 打开项目 | ✅ | 见 §5 |
 | 3.8 | 抽屉内嵌日志 | ⬜ | 刻意不做；日志在主界面右侧 |
 | 3.9 | 自定义命令（一次性、不落盘） | ✅ | package.json/Cargo.toml 之外任意命令；复用日志/端口/停止机制 |
-| 3.10 | 项目类型徽标与标签 | ✅ | 开发框架类型：Rust、Vue、Next、React、Node.js 等；详情页附框架·包管理器/构建工具 |
+| 3.10 | 项目类型徽标与标签 | ✅ | 开发框架类型：Rust、Python、Go、Java、Vue、Next、React、Node.js 等；详情页附框架·包管理器/构建工具 |
 
 ### 4. 进程与运行模型
 
@@ -102,7 +102,9 @@
 | 4.10 | Rust 项目运行（cargo） | ✅ | `Cargo.toml`（且无 `package.json`）识别为 Rust：run / run --release（不限流）+ check / build / build --release / clippy / test（限流）；install ⇒ `cargo fetch` |
 | 4.11 | 目录扫描跳过 `target` / `.venv` / `venv` | ✅ | 构建产物与虚拟环境不入扫描 |
 | 4.12 | Python 项目运行（uv） | ✅ | `pyproject.toml`（且有 [project]/[tool.poetry]/[tool.uv] 段）识别为 Python：`uv sync`、`[project.scripts]` 入口命令、pytest；均不限流 |
-| 4.13 | 开发环境自检 | ✅ | spawn 前 which 校验 + 抽屉警告横幅；工具清单随 kind 声明（node/cargo/uv） |
+| 4.13 | 开发环境自检 | ✅ | spawn 前 which 校验 + 抽屉警告横幅；工具清单随 kind 声明（node/cargo/uv/go/mvn/gradle；Gradle 有包装器时零全局依赖） |
+| 4.14 | Go 项目运行（go） | ✅ | `go.mod` 识别；`go run .`（不限流）+ `go build ./...` / `go test ./...`（限流）+ `go vet`；install ⇒ `go mod download`；项目名取 module 末段 |
+| 4.15 | Java 项目运行（Maven / Gradle） | ✅ | `pom.xml` / `build.gradle(.kts)` 识别；run 任务从入口推断：Spring Boot ⇒ `spring-boot:run` / `bootRun`，exec-maven-plugin ⇒ `exec:java`，application 插件 ⇒ `gradlew run`；package/build/test 限流；Gradle 一律走自带 gradlew（Unix 启动前自动补执行位），缺失则拒绝并提示 `gradle wrapper` |
 
 ### 5. 日志体验
 
@@ -199,8 +201,8 @@
 |------|------|----------|--------|------|
 | ✅ | Python（uv） | `pyproject.toml` | `uv sync` / 入口命令 / pytest | 已交付（v1.3.x）；未装 uv 时提示安装 |
 | ✅ | Go | `go.mod` | `go run .` / `go build ./...` / `go test ./...` / `go vet ./...` | 已交付；build/test 走限流；install = `go mod download` |
-| ✅ | Java · Maven | `pom.xml` | `mvn spring-boot:run` / `mvn package -DskipTests` / `mvn test` | 已交付；run 仅 Spring Boot 工程展示；install = `dependency:resolve` |
-| ✅ | Java · Gradle | `build.gradle(.kts)` | `gradlew bootRun` / `gradlew build` / `gradlew test` | 已交付；用项目自带 gradlew，不依赖全局安装；无包装器时启动拒绝并提示 `gradle wrapper` |
+| ✅ | Java · Maven | `pom.xml` | `mvn spring-boot:run` / `mvn exec:java` / `mvn package -DskipTests` / `mvn test` | 已交付；run 从入口推断（Spring Boot 优先，次选 exec-maven-plugin）；install = `dependency:resolve` |
+| ✅ | Java · Gradle | `build.gradle(.kts)` | `gradlew bootRun` / `gradlew run` / `gradlew build` / `gradlew test` | 已交付；用项目自带 gradlew，不依赖全局安装；Unix 启动前自动补执行位；run 从入口推断（Spring Boot 优先，次选 application 插件）；无包装器时启动拒绝并提示 `gradle wrapper` |
 | P2 | .NET | `*.csproj` / `*.sln` | `dotnet run` / `dotnet build` / `dotnet test` | |
 | P2 | Deno / Bun | `deno.json` / `bunfig.toml` | `deno task <t>` / `bun run <t>` | 复用 Node 任务解析模式 |
 | P3 | Flutter/Dart | `pubspec.yaml` | `flutter build` / `dart run` | `flutter run` 需选设备，缓做 |

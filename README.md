@@ -19,7 +19,7 @@
 - **Rust 项目支持** — 含 `Cargo.toml` 的目录自动识别为 Rust 项目：内置 `cargo run / check / build / clippy / test` 等任务与 `cargo fetch` 下载依赖；build·check·clippy 类同样走并发限流排队
 - **Python 项目支持（uv）** — 含 `pyproject.toml` 的目录自动识别为 Python 项目：`uv sync` 安装依赖、`[project.scripts]` 入口命令直接运行、依赖含 pytest 时提供测试任务；未安装 uv 时提示安装
 - **Go 项目支持** — 含 `go.mod` 的目录自动识别为 Go 项目：`go run .` 直接运行、`go build ./...` / `go test ./...` / `go vet ./...`；「拉取依赖」执行 `go mod download`；未安装 go 时提示安装
-- **Java 项目支持（Maven / Gradle）** — 含 `pom.xml` 识别为 Maven 项目（`mvn spring-boot:run` / `package` / `test`）；含 `build.gradle(.kts)` / `settings.gradle(.kts)` 识别为 Gradle 项目（一律通过项目自带 `gradlew` 包装器执行，不依赖全局 Gradle）；Spring Boot 工程才展示 run 任务；未检测到工具链时提示安装
+- **Java 项目支持（Maven / Gradle）** — 含 `pom.xml` 识别为 Maven 项目（`mvn spring-boot:run` / `exec:java` / `package` / `test`）；含 `build.gradle(.kts)` / `settings.gradle(.kts)` 识别为 Gradle 项目（一律通过项目自带 `gradlew` 包装器执行，不依赖全局 Gradle，Unix 下自动补执行位）；run 任务从入口推断：Spring Boot 优先，次选 exec-maven-plugin / application 插件；未检测到工具链时提示安装
 - **项目类型徽标** — 项目列表与详情抽屉的名称旁显示开发框架类型徽标（Rust、Python、Go、Java、Vue、Next、React、Node.js 等，按脚本内容/manifest 推断）；详情页附「框架 · 包管理器/构建工具」标签，快速识别项目类型
 - **智能日志焦点** — 点击中间列查看对应日志；批量启动时不会抢当前焦点（`focusRunIfIdle`）
 - **彩色实时日志** — xterm.js + ResizeObserver；端口按脚本从日志中提取并隔离显示
@@ -150,7 +150,7 @@ npm run tauri:build    # 打包桌面应用
 
 - 目录含 `pom.xml` 识别为 **Maven** 项目；含 `build.gradle` / `build.gradle.kts` / `settings.gradle` / `settings.gradle.kts` 识别为 **Gradle** 项目（均需无更高优先级 manifest）
 - **Gradle 任务一律通过项目自带 `gradlew`（Windows 为 `gradlew.bat`）执行**，不依赖全局 Gradle；缺失包装器时启动被拒并提示先在项目目录运行 `gradle wrapper` 生成，抽屉也会显示环境警告
-- 任务集按项目自动生成：`mvn package -DskipTests` / `mvn test`、`gradlew build` / `gradlew test`（编译类限流排队）——Spring Boot 工程（pom/构建脚本含 `spring-boot`）额外提供 `mvn spring-boot:run` / `gradlew bootRun`
+- 任务集按项目自动生成：`mvn package -DskipTests` / `mvn test`、`gradlew build` / `gradlew test`（编译类限流排队）——run 任务从入口推断：Spring Boot 工程（pom/构建脚本含 `spring-boot`）提供 `mvn spring-boot:run` / `gradlew bootRun`，配置 exec-maven-plugin 的工程提供 `mvn exec:java`，Gradle application 插件工程提供 `gradlew run`；均无可执行入口时不展示 run，可走「自定义命令」
 - 「下载依赖」Maven 执行 `mvn dependency:resolve`，Gradle 执行 `gradlew dependencies`
 - Maven 项目名取自 `pom.xml` 首个 `<artifactId>`；Gradle 项目名取自 `rootProject.name`；均回退为目录名
 - 未检测到 mvn / 全局 gradle（仅缺包装器时）会提示安装指引

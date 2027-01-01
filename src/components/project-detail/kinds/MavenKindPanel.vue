@@ -12,7 +12,7 @@ const emit = defineEmits<{
 
 <template>
   <p class="section-hint">
-    Java · Maven 项目；任务见下方列表（Spring Boot 工程才有 mvn spring-boot:run；package / test 为编译类会限流排队）；未检测到 mvn 时会提示安装
+    Java · Maven 项目；任务见下方列表（Spring Boot 工程提供 mvn spring-boot:run，配置 exec-maven-plugin 的工程提供 mvn exec:java；package / test 为编译类会限流排队）；未检测到 mvn 时会提示安装
   </p>
   <button
     class="install-btn"

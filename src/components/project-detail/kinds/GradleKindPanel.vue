@@ -12,7 +12,7 @@ const emit = defineEmits<{
 
 <template>
   <p class="section-hint">
-    Java · Gradle 项目；所有任务通过项目自带 gradlew 包装器执行，不依赖全局 Gradle（Spring Boot 工程才有 bootRun；build / test 为编译类会限流排队）；缺失 gradlew 时会提示生成
+    Java · Gradle 项目；所有任务通过项目自带 gradlew 包装器执行，不依赖全局 Gradle（Spring Boot 工程提供 bootRun，application 插件工程提供 run；build / test 为编译类会限流排队）；缺失 gradlew 时会提示生成
   </p>
   <button
     class="install-btn"

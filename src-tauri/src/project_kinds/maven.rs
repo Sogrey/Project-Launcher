@@ -19,6 +19,39 @@ lazy_static::lazy_static! {
 
 pub struct MavenKind;
 
+/// How a Maven project exposes a runnable entry ("run 任务从启动类推断").
+enum RunTask {
+  SpringBoot,
+  ExecJava,
+}
+
+/// Infer the run task from the pom: Spring Boot first, then projects that
+/// wired the exec-maven-plugin to a main class. `None` = not runnable via
+/// mvn (plain libraries).
+fn maven_run_task(pom: &str) -> Option<RunTask> {
+  if pom.contains("spring-boot") {
+    Some(RunTask::SpringBoot)
+  } else if pom.contains("exec-maven-plugin") {
+    Some(RunTask::ExecJava)
+  } else {
+    None
+  }
+}
+
+fn run_task_display(task: RunTask) -> &'static str {
+  match task {
+    RunTask::SpringBoot => "mvn spring-boot:run",
+    RunTask::ExecJava => "mvn exec:java",
+  }
+}
+
+fn run_task_args(task: RunTask) -> Vec<String> {
+  match task {
+    RunTask::SpringBoot => vec!["spring-boot:run".to_string()],
+    RunTask::ExecJava => vec!["exec:java".to_string()],
+  }
+}
+
 /// mvn is a cmd script on Windows (mvn.cmd), a plain executable elsewhere.
 fn mvn_program() -> &'static str {
   if cfg!(windows) {
@@ -28,15 +61,12 @@ fn mvn_program() -> &'static str {
   }
 }
 
-fn is_spring_boot(pom: &str) -> bool {
-  pom.contains("spring-boot")
-}
-
-/// Task catalogue; `run` appears only for Spring Boot projects.
-fn script_actions(spring_boot: bool) -> Vec<(String, String)> {
+/// Task catalogue; `run` appears only for runnable projects
+/// (Spring Boot or exec-maven-plugin, see [`maven_run_task`]).
+fn script_actions(run: Option<RunTask>) -> Vec<(String, String)> {
   let mut scripts = Vec::new();
-  if spring_boot {
-    scripts.push(("run".to_string(), "mvn spring-boot:run".to_string()));
+  if let Some(task) = run {
+    scripts.push(("run".to_string(), run_task_display(task).to_string()));
   }
   scripts.push((
     "package".to_string(),
@@ -67,7 +97,7 @@ impl ProjectKind for MavenKind {
     Some(Project {
       name: project_name(dir, &content),
       path: path_to_string(dir),
-      scripts: script_actions(is_spring_boot(&content)),
+      scripts: script_actions(maven_run_task(&content)),
       project_type: "maven".to_string(),
       package_manager: "mvn".to_string(),
     })
@@ -98,16 +128,22 @@ impl ProjectKind for MavenKind {
     }
 
     // Re-read the pom so a stale `run` from an old config is rejected on
-    // non-Spring projects (same honesty rule the script list follows).
-    let spring_boot = std::fs::read_to_string(dir.join("pom.xml"))
-      .map(|content| is_spring_boot(&content))
-      .unwrap_or(false);
+    // non-runnable projects (same honesty rule the script list follows).
+    let run_task = std::fs::read_to_string(dir.join("pom.xml"))
+      .ok()
+      .and_then(|content| maven_run_task(&content));
 
     let args: Vec<String> = match script {
-      "run" if spring_boot => vec!["spring-boot:run".to_string()],
+      "run" => match run_task {
+        Some(task) => run_task_args(task),
+        None => {
+          return Err(
+            "该项目无可用入口（需 Spring Boot 或 exec-maven-plugin 配置 mainClass）".to_string(),
+          )
+        }
+      },
       "package" => vec!["package".to_string(), "-DskipTests".to_string()],
       "test" => vec!["test".to_string()],
-      "run" => return Err("该项目不是 Spring Boot 工程，无 mvn spring-boot:run 任务".to_string()),
       _ => return Err("不支持的 Maven 任务".to_string()),
     };
 

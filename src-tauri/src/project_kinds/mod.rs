@@ -378,6 +378,27 @@ mod tests {
     let spec = kind.task_spec(&dir, "install", "mvn").unwrap();
     assert_eq!(spec.args, vec!["dependency:resolve"]);
 
+    // exec-maven-plugin project gains `mvn exec:java`
+    std::fs::write(
+      dir.join("pom.xml"),
+      r#"<project><artifactId>demo-cli</artifactId><plugin><artifactId>exec-maven-plugin</artifactId></plugin></project>"#,
+    )
+    .unwrap();
+    let project = detect_project(&dir).unwrap().unwrap();
+    let names: Vec<&str> = project.scripts.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(names.contains(&"run"));
+    let spec = kind.task_spec(&dir, "run", "mvn").unwrap();
+    assert_eq!(spec.args, vec!["exec:java"]);
+
+    // Spring Boot wins over exec when both are present
+    std::fs::write(
+      dir.join("pom.xml"),
+      r#"<project><artifactId>demo-web</artifactId><dependency>spring-boot-starter-web</dependency><plugin><artifactId>exec-maven-plugin</artifactId></plugin></project>"#,
+    )
+    .unwrap();
+    let spec = kind.task_spec(&dir, "run", "mvn").unwrap();
+    assert_eq!(spec.args, vec!["spring-boot:run"]);
+
     // Spring Boot project gains `mvn spring-boot:run`
     std::fs::write(
       dir.join("pom.xml"),
@@ -442,5 +463,72 @@ mod tests {
     assert!(kind.task_spec(&dir, "build", "gradle").is_err());
     assert!(!kind.environment_tools(&dir).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn gradle_application_plugin_run_task_inference() {
+    let reg = node();
+    let kind = reg.kind_for("gradle");
+
+    let wrapper = if cfg!(windows) {
+      "gradlew.bat"
+    } else {
+      "gradlew"
+    };
+
+    // application plugin (Groovy DSL) → `gradlew run`
+    let dir = std::env::temp_dir().join("pl_kind_test_gradle_app");
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(dir.join("settings.gradle"), "rootProject.name = 'cli-app'\n").unwrap();
+    std::fs::write(
+      dir.join("build.gradle"),
+      "plugins { id 'application' }\napplication { mainClass = 'demo.Main' }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join(wrapper), "#!/bin/sh\n").unwrap();
+
+    let project = detect_project(&dir).unwrap().unwrap();
+    let names: Vec<&str> = project.scripts.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(names.contains(&"run"));
+    let spec = kind.task_spec(&dir, "run", "gradle").unwrap();
+    assert_eq!(spec.args, vec!["run"]);
+
+    // Kotlin DSL plugins block also matches
+    std::fs::write(
+      dir.join("build.gradle.kts"),
+      "plugins { java; id(\"application\") }\n",
+    )
+    .unwrap();
+    let spec = kind.task_spec(&dir, "run", "gradle").unwrap();
+    assert_eq!(spec.args, vec!["run"]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // neither Spring Boot nor application plugin → run rejected
+    let plain = std::env::temp_dir().join("pl_kind_test_gradle_plain");
+    let _ = std::fs::create_dir_all(&plain);
+    std::fs::write(plain.join("build.gradle"), "plugins { id 'java' }\n").unwrap();
+    std::fs::write(plain.join(wrapper), "#!/bin/sh\n").unwrap();
+    let plain_project = detect_project(&plain).unwrap().unwrap();
+    let names: Vec<&str> = plain_project
+      .scripts
+      .iter()
+      .map(|(k, _)| k.as_str())
+      .collect();
+    assert!(!names.contains(&"run"));
+    assert!(kind.task_spec(&plain, "run", "gradle").is_err());
+    // stray word "application" in unrelated strings must NOT trigger run
+    std::fs::write(
+      plain.join("build.gradle"),
+      "archivesBaseName = 'my-application'\n",
+    )
+    .unwrap();
+    let plain_project = detect_project(&plain).unwrap().unwrap();
+    let names: Vec<&str> = plain_project
+      .scripts
+      .iter()
+      .map(|(k, _)| k.as_str())
+      .collect();
+    assert!(!names.contains(&"run"));
+    let _ = std::fs::remove_dir_all(&plain);
   }
 }
