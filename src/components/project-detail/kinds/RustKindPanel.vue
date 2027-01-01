@@ -25,6 +25,12 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
+.section-hint {
+  font-size: 12px;
+  color: rgba(186, 210, 240, 0.45);
+  margin: -4px 0 12px;
+}
+
 .install-btn {
   width: 100%;
   padding: 10px;

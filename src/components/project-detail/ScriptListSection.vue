@@ -75,6 +75,21 @@ function handleScriptClick(name: string) {
 </template>
 
 <style scoped>
+.section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: rgba(186, 210, 240, 0.55);
+  letter-spacing: 0.08em;
+  margin: 0 0 12px;
+  text-transform: uppercase;
+}
+
+.section-hint {
+  font-size: 12px;
+  color: rgba(186, 210, 240, 0.45);
+  margin: -4px 0 12px;
+}
+
 .section-head {
   display: flex;
   justify-content: space-between;

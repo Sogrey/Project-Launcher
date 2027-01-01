@@ -40,6 +40,12 @@ function onPmChange(event: Event) {
 </template>
 
 <style scoped>
+.section-hint {
+  font-size: 12px;
+  color: rgba(186, 210, 240, 0.45);
+  margin: -4px 0 12px;
+}
+
 .pm-selector {
   margin-bottom: 10px;
 }
