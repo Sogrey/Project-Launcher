@@ -1278,12 +1278,13 @@ function handleClearError(runId: string) {
 
 .type-badge {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
   font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.04em;
-  padding: 1px 5px;
+  padding: 2px 5px;
   border-radius: 3px;
-  line-height: 1.5;
   border: 1px solid rgba(247, 223, 30, 0.4);
   background: rgba(247, 223, 30, 0.1);
   color: #f7df1e;

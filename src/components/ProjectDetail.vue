@@ -663,12 +663,13 @@ async function handleRemove() {
 
 .type-badge {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.08em;
   padding: 2px 6px;
   border-radius: 3px;
-  line-height: 1.4;
   border: 1px solid rgba(247, 223, 30, 0.4);
   background: rgba(247, 223, 30, 0.1);
   color: #f7df1e;
