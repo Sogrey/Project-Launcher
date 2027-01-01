@@ -59,17 +59,22 @@ impl ProjectKind for NodeKind {
     "package.json 存在但无法解析 scripts".to_string()
   }
 
-  fn environment_tools(&self) -> Vec<(&'static str, &'static str, &'static str)> {
+  fn environment_tools(&self, _dir: &Path) -> Vec<(&'static str, &'static str, &'static str)> {
     vec![("node", "Node.js", "https://nodejs.org")]
   }
 
-  fn task_spec(&self, script: &str, package_manager: &str) -> Result<TaskSpec, String> {
+  fn task_spec(
+    &self,
+    _dir: &Path,
+    script: &str,
+    package_manager: &str,
+  ) -> Result<TaskSpec, String> {
     if script == "install" {
       if !is_valid_pm(package_manager) {
         return Err("不支持的包管理器".to_string());
       }
       return Ok(TaskSpec {
-        program: pm_program(package_manager),
+        program: pm_program(package_manager).to_string(),
         args: vec!["install".to_string()],
         envs: vec![],
         started_message: "依赖安装已开始".to_string(),
@@ -93,7 +98,7 @@ impl ProjectKind for NodeKind {
     };
 
     Ok(TaskSpec {
-      program: pm_program(package_manager),
+      program: pm_program(package_manager).to_string(),
       args,
       envs: vec![("FORCE_COLOR".to_string(), "1".to_string())],
       started_message: "项目已启动".to_string(),

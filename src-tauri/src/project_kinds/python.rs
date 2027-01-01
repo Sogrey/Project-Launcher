@@ -106,15 +106,22 @@ impl ProjectKind for PythonKind {
     "pyproject.toml 存在但无法识别为 Python 项目（缺少 [project] 段？）".to_string()
   }
 
-  fn environment_tools(&self) -> Vec<(&'static str, &'static str, &'static str)> {
-    vec![(
-      "uv",
-      "uv (Python 包管理)",
-      "https://docs.astral.sh/uv/",
-    )]
+  fn environment_tools(&self, _dir: &Path) -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+      (
+        "uv",
+        "uv (Python 包管理)",
+        "https://docs.astral.sh/uv/",
+      ),
+    ]
   }
 
-  fn task_spec(&self, script: &str, _package_manager: &str) -> Result<TaskSpec, String> {
+  fn task_spec(
+    &self,
+    _dir: &Path,
+    script: &str,
+    _package_manager: &str,
+  ) -> Result<TaskSpec, String> {
     let (args, started) = match script {
       "install" | "sync" => (
         vec!["sync".to_string()],
@@ -129,7 +136,7 @@ impl ProjectKind for PythonKind {
     };
 
     Ok(TaskSpec {
-      program: "uv",
+      program: "uv".to_string(),
       args,
       envs: vec![("UV_COLOR".to_string(), "1".to_string())],
       started_message: started,

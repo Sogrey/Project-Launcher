@@ -549,9 +549,7 @@ fn scan_directory_recursive(dir: &Path, depth: usize, max_depth: usize) -> Vec<P
         }
       }
 
-      let has_manifest = path.join("package.json").is_file()
-        || path.join("Cargo.toml").is_file()
-        || path.join("pyproject.toml").is_file();
+      let has_manifest = KindRegistry::get().has_any_manifest(&path);
       if has_manifest {
         if let Ok(Some(project)) = project_from_dir(&path) {
           projects.push(project);
@@ -725,6 +723,12 @@ pub(crate) fn ensure_program_available(program: &str) -> Result<(), String> {
     "Rust 工具链（https://rustup.rs）"
   } else if program == "uv" {
     "uv（https://docs.astral.sh/uv/，或 pip install uv）"
+  } else if program == "go" {
+    "Go 工具链（https://go.dev/dl/）"
+  } else if program.starts_with("mvn") {
+    "Maven（https://maven.apache.org/download.cgi）"
+  } else if program == "gradle" || program.contains("gradlew") {
+    "Gradle（https://gradle.org/releases/，或先在项目目录运行 gradle wrapper 生成包装器）"
   } else {
     "请安装对应开发环境后重试"
   };
@@ -743,12 +747,15 @@ pub struct EnvToolStatus {
 }
 
 /// Report toolchain availability for a project kind so the UI can warn
-/// before the user tries to start anything.
+/// before the user tries to start anything. The optional project path lets
+/// kinds that bundle their own runner (Gradle wrapper) decide they need
+/// nothing globally.
 #[tauri::command]
-pub fn check_kind_environment(project_type: String) -> Vec<EnvToolStatus> {
+pub fn check_kind_environment(project_type: String, path: Option<String>) -> Vec<EnvToolStatus> {
   let kind = KindRegistry::get().kind_for(&project_type);
+  let dir = path.as_deref().map(Path::new).unwrap_or_else(|| Path::new("."));
   kind
-    .environment_tools()
+    .environment_tools(dir)
     .into_iter()
     .map(|(program, display, hint)| EnvToolStatus {
       tool: display.to_string(),
@@ -779,7 +786,7 @@ fn spawn_kind_task(
     KindRegistry::get().kind_for("node")
   };
 
-  let spec: TaskSpec = match kind.task_spec(script, package_manager) {
+  let spec: TaskSpec = match kind.task_spec(validated_path, script, package_manager) {
     Ok(s) => s,
     Err(message) => {
       return StartResult {
@@ -792,7 +799,7 @@ fn spawn_kind_task(
 
   // Environment guard: a missing toolchain must not surface as a cryptic
   // spawn error — tell the user what to install first.
-  if let Err(message) = ensure_program_available(spec.program) {
+  if let Err(message) = ensure_program_available(&spec.program) {
     return StartResult {
       success: false,
       message,

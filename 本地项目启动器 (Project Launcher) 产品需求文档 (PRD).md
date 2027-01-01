@@ -54,7 +54,7 @@
 | 1.12 | 项目显示别名 | ⬜ | 当前用文件夹/扫描名 |
 | 1.13 | 手动配置默认端口 | ⬜ | 现为日志自动提取 |
 | 1.14 | 按项目注入环境变量 | ⬜ | 规划中 |
-| 1.15 | 非 Node 项目（Python / Go / Java） | ⬜ | V2+ |
+| 1.15 | 非 Node 项目（Python / Go / Java） | ✅ | Python（v1.3.x）/ Go / Java（Maven / Gradle）均已交付 |
 
 ### 2. 看板控制台
 
@@ -178,6 +178,9 @@
 * build 并发队列 + 内存监控 + 低优先级（v1.1）
 * 一次性自定义命令（v1.2）
 * Rust 项目启动支持（cargo 任务集 / fetch / 限流归类）（v1.2）
+* Python 项目启动支持（uv sync / 入口命令 / pytest）（v1.3.x）
+* Go 项目启动支持（go run . / build / test / vet / mod download）
+* Java 项目启动支持（Maven：spring-boot:run / package / test；Gradle：一律走项目自带 gradlew）（v1.4）
 * 运行状态指示灯 + 图标按钮 + 项目类型徽标（v1.3）
 
 ### 规划 · V1.x / V2.0
@@ -190,14 +193,14 @@
 
 ### 规划 · 多类型项目支持（V2 主线）
 
-现状：Node.js（`package.json`）、Rust（`Cargo.toml`）、Python（`pyproject.toml` + uv）三类已交付；**类型注册表 + 适配器架构已落地**（`src-tauri/src/project_kinds/` + `src/components/project-detail/kinds/`），每类项目自成模块、互不耦合。扩展按批次推进：
+现状：Node.js（`package.json`）、Rust（`Cargo.toml`）、Python（`pyproject.toml` + uv）、Go（`go.mod`）、Java（Maven `pom.xml` / Gradle `build.gradle(.kts)`）五类已交付；**类型注册表 + 适配器架构已落地**（`src-tauri/src/project_kinds/` + `src/components/project-detail/kinds/`），每类项目自成模块、互不耦合。扩展按批次推进：
 
 | 批次 | 类型 | 识别特征 | 任务集 | 备注 |
 |------|------|----------|--------|------|
 | ✅ | Python（uv） | `pyproject.toml` | `uv sync` / 入口命令 / pytest | 已交付（v1.3.x）；未装 uv 时提示安装 |
-| P1 | Go | `go.mod` | `go run .` / `go build` / `go test ./...` | build/test 走限流 |
-| P1 | Java · Maven | `pom.xml` | `mvn spring-boot:run` / `mvn package` / `mvn test` | run 任务可从启动类推断 |
-| P1 | Java · Gradle | `build.gradle(.kts)` | `gradlew bootRun` / `gradlew build` | 用项目自带 gradlew，不依赖全局安装 |
+| ✅ | Go | `go.mod` | `go run .` / `go build ./...` / `go test ./...` / `go vet ./...` | 已交付；build/test 走限流；install = `go mod download` |
+| ✅ | Java · Maven | `pom.xml` | `mvn spring-boot:run` / `mvn package -DskipTests` / `mvn test` | 已交付；run 仅 Spring Boot 工程展示；install = `dependency:resolve` |
+| ✅ | Java · Gradle | `build.gradle(.kts)` | `gradlew bootRun` / `gradlew build` / `gradlew test` | 已交付；用项目自带 gradlew，不依赖全局安装；无包装器时启动拒绝并提示 `gradle wrapper` |
 | P2 | .NET | `*.csproj` / `*.sln` | `dotnet run` / `dotnet build` / `dotnet test` | |
 | P2 | Deno / Bun | `deno.json` / `bunfig.toml` | `deno task <t>` / `bun run <t>` | 复用 Node 任务解析模式 |
 | P3 | Flutter/Dart | `pubspec.yaml` | `flutter build` / `dart run` | `flutter run` 需选设备，缓做 |

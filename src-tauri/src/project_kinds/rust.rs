@@ -89,15 +89,20 @@ impl ProjectKind for RustKind {
     "Cargo.toml 存在但无法解析（缺少 [package] 段？）".to_string()
   }
 
-  fn environment_tools(&self) -> Vec<(&'static str, &'static str, &'static str)> {
+  fn environment_tools(&self, _dir: &Path) -> Vec<(&'static str, &'static str, &'static str)> {
     vec![("cargo", "Rust 工具链", "https://rustup.rs")]
   }
 
-  fn task_spec(&self, script: &str, _package_manager: &str) -> Result<TaskSpec, String> {
+  fn task_spec(
+    &self,
+    _dir: &Path,
+    script: &str,
+    _package_manager: &str,
+  ) -> Result<TaskSpec, String> {
     if script == "install" {
       // Rust "install" equivalent: download deps without compiling.
       return Ok(TaskSpec {
-        program: cargo_program(),
+        program: cargo_program().to_string(),
         args: vec!["fetch".to_string()],
         envs: vec![("CARGO_TERM_COLOR".to_string(), "always".to_string())],
         started_message: "依赖安装已开始".to_string(),
@@ -106,7 +111,7 @@ impl ProjectKind for RustKind {
 
     let args = cargo_args(script).ok_or_else(|| "不支持的 cargo 任务".to_string())?;
     Ok(TaskSpec {
-      program: cargo_program(),
+      program: cargo_program().to_string(),
       args: args.into_iter().map(String::from).collect(),
       // Cargo ignores FORCE_COLOR; use its own env switch for colorful logs.
       envs: vec![("CARGO_TERM_COLOR".to_string(), "always".to_string())],

@@ -5,6 +5,7 @@ import { open as openUrl } from '@tauri-apps/plugin-shell'
 import {
   useProjectStore,
   projectTypeBadge,
+  projectTypeBadgeClass,
   MIN_HEAVY_CONCURRENCY,
   MAX_HEAVY_CONCURRENCY,
   type Project,
@@ -392,7 +393,7 @@ function handleClearError(runId: string) {
               <h3 class="project-name">{{ project.name }}</h3>
               <span
                 class="type-badge"
-                :class="project.projectType === 'rust' ? 'rust' : project.projectType === 'python' ? 'python' : 'node'"
+                :class="projectTypeBadgeClass(project)"
                 :title="projectTypeBadge(project) + ' 项目'"
               >
                 {{ projectTypeBadge(project) }}
@@ -1301,6 +1302,24 @@ function handleClearError(runId: string) {
   border-color: rgba(56, 132, 255, 0.5);
   background: rgba(56, 132, 255, 0.12);
   color: #5b9bd5;
+}
+
+.type-badge.go {
+  border-color: rgba(0, 173, 216, 0.45);
+  background: rgba(0, 173, 216, 0.12);
+  color: #22c3e6;
+}
+
+.type-badge.maven {
+  border-color: rgba(251, 113, 133, 0.45);
+  background: rgba(251, 113, 133, 0.12);
+  color: #fb7185;
+}
+
+.type-badge.gradle {
+  border-color: rgba(78, 203, 143, 0.4);
+  background: rgba(78, 203, 143, 0.1);
+  color: #4ecb8f;
 }
 
 .project-path {

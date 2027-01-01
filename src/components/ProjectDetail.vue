@@ -5,6 +5,7 @@ import {
   useProjectStore,
   packageManagerFor,
   projectTypeBadge,
+  projectTypeBadgeClass,
   projectTypeLabel,
   type PackageManager,
   type Project,
@@ -13,6 +14,9 @@ import ScriptListSection from './project-detail/ScriptListSection.vue'
 import NodeKindPanel from './project-detail/kinds/NodeKindPanel.vue'
 import RustKindPanel from './project-detail/kinds/RustKindPanel.vue'
 import PythonKindPanel from './project-detail/kinds/PythonKindPanel.vue'
+import GoKindPanel from './project-detail/kinds/GoKindPanel.vue'
+import MavenKindPanel from './project-detail/kinds/MavenKindPanel.vue'
+import GradleKindPanel from './project-detail/kinds/GradleKindPanel.vue'
 import { toastSuccess, toastError } from '@/utils/toast'
 import { open } from '@tauri-apps/plugin-shell'
 
@@ -43,12 +47,29 @@ const projectPackageManager = computed({
 })
 
 const kindSectionTitle = computed(() =>
-  isRust.value ? '构建工具' : isPython.value ? '包管理' : '包管理器'
+  isRust.value || isGo.value || isMaven.value || isGradle.value
+    ? '构建工具'
+    : isPython.value
+      ? '包管理'
+      : '包管理器'
 )
+
+const isRust = computed(() => props.project.projectType === 'rust')
+const isPython = computed(() => props.project.projectType === 'python')
+const isGo = computed(() => props.project.projectType === 'go')
+const isMaven = computed(() => props.project.projectType === 'maven')
+const isGradle = computed(() => props.project.projectType === 'gradle')
 
 const scriptListHint = computed(() => {
   if (isPython.value) {
     return 'Python 常用 uv 任务；入口命令与测试可直接启动（不限流）。日志在右侧查看'
+  }
+  if (isGo.value) {
+    return 'Go 常用任务；run 不限流，build / test 属编译类超出并发自动排队。日志在右侧查看'
+  }
+  if (isMaven.value || isGradle.value) {
+    const tool = isMaven.value ? 'Maven' : 'Gradle（项目自带 gradlew 包装器）'
+    return `${tool} 常用任务；package / build / test 属编译类超出并发自动排队。日志在右侧查看`
   }
   return isRust.value
     ? 'Rust 常用 cargo 任务；run 类不限流，build / check / clippy 类超出并发自动排队。日志在右侧查看'
@@ -60,13 +81,17 @@ const refreshScriptsTitle = computed(() =>
     ? '重新读取 Cargo.toml'
     : isPython.value
       ? '重新读取 pyproject.toml'
-      : '重新读取 package.json 中的脚本'
+      : isGo.value
+        ? '重新读取 go.mod'
+        : isMaven.value
+          ? '重新读取 pom.xml'
+          : isGradle.value
+            ? '重新读取 build.gradle / settings.gradle'
+            : '重新读取 package.json 中的脚本'
 )
 
 const runningScripts = computed(() => store.runningScriptsFor(props.project.path))
 const isAnyRunning = computed(() => runningScripts.value.length > 0)
-const isRust = computed(() => props.project.projectType === 'rust')
-const isPython = computed(() => props.project.projectType === 'python')
 const selectedIdeLabel = computed(() => {
   const ide = store.installedIdes.find((i) => i.id === selectedIdeId.value)
   return ide?.name ?? 'IDE'
@@ -176,10 +201,12 @@ watch(
 onMounted(() => {
   void loadInstalledIdes()
   // Warn early on a fresh machine without the toolchain (node / cargo …).
-  void store.checkEnvironment(props.project.projectType ?? 'node')
+  void store.checkEnvironment(props.project.projectType ?? 'node', props.project.path)
 })
 
-const missingEnv = computed(() => store.missingEnvTools(props.project.projectType ?? 'node'))
+const missingEnv = computed(() =>
+  store.missingEnvTools(props.project.projectType ?? 'node', props.project.path)
+)
 
 async function openUrl(port: string) {
   await open(`http://localhost:${port}`)
@@ -370,7 +397,7 @@ async function handleRemove() {
               <h2 class="project-name">{{ project.name }}</h2>
               <span
                 class="type-badge"
-                :class="project.projectType === 'rust' ? 'rust' : project.projectType === 'python' ? 'python' : 'node'"
+                :class="projectTypeBadgeClass(project)"
                 :title="projectTypeBadge(project) + ' 项目'"
               >
                 {{ projectTypeBadge(project) }}
@@ -524,6 +551,21 @@ async function handleRemove() {
           />
           <PythonKindPanel
             v-else-if="isPython"
+            :install-running="isScriptRunning('install')"
+            @install="handleInstall"
+          />
+          <GoKindPanel
+            v-else-if="isGo"
+            :install-running="isScriptRunning('install')"
+            @install="handleInstall"
+          />
+          <MavenKindPanel
+            v-else-if="isMaven"
+            :install-running="isScriptRunning('install')"
+            @install="handleInstall"
+          />
+          <GradleKindPanel
+            v-else-if="isGradle"
             :install-running="isScriptRunning('install')"
             @install="handleInstall"
           />
@@ -686,6 +728,24 @@ async function handleRemove() {
   border-color: rgba(56, 132, 255, 0.5);
   background: rgba(56, 132, 255, 0.12);
   color: #5b9bd5;
+}
+
+.type-badge.go {
+  border-color: rgba(0, 173, 216, 0.45);
+  background: rgba(0, 173, 216, 0.12);
+  color: #22c3e6;
+}
+
+.type-badge.maven {
+  border-color: rgba(251, 113, 133, 0.45);
+  background: rgba(251, 113, 133, 0.12);
+  color: #fb7185;
+}
+
+.type-badge.gradle {
+  border-color: rgba(78, 203, 143, 0.4);
+  background: rgba(78, 203, 143, 0.1);
+  color: #4ecb8f;
 }
 
 .type-arch-label {

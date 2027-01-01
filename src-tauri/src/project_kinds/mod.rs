@@ -17,6 +17,9 @@ use std::path::Path;
 
 use crate::commands::Project;
 
+pub mod go;
+pub mod gradle;
+pub mod maven;
 pub mod node;
 pub mod python;
 pub mod rust;
@@ -24,8 +27,9 @@ pub mod rust;
 /// Description of how to spawn one task of a project kind.
 #[derive(Debug, Clone)]
 pub struct TaskSpec {
-  /// Executable name (resolved via PATH / PATHEXT by the OS).
-  pub program: &'static str,
+  /// Executable to spawn: a program name (resolved via PATH / PATHEXT) or
+  /// an absolute path (e.g. a Gradle wrapper shipped inside the project).
+  pub program: String,
   /// Command-line arguments for the task.
   pub args: Vec<String>,
   /// Extra env vars for this task (e.g. `CARGO_TERM_COLOR`).
@@ -50,14 +54,23 @@ pub trait ProjectKind: Send + Sync {
   fn parse_error(&self) -> String;
 
   /// Build the spawn spec for a task key (`run` / `dev` / `install` …).
+  /// `dir` is the validated project dir (needed by kinds whose runner
+  /// lives inside the project, e.g. the Gradle wrapper).
   /// `Err` = the key is not a valid task of this kind.
-  fn task_spec(&self, script: &str, package_manager: &str) -> Result<TaskSpec, String>;
+  fn task_spec(
+    &self,
+    dir: &Path,
+    script: &str,
+    package_manager: &str,
+  ) -> Result<TaskSpec, String>;
 
   /// Tools that must exist on this machine for the kind to run at all.
   /// (program to resolve on PATH, display name, install hint).
+  /// `dir` lets kinds that bundle their own runner (Gradle wrapper) skip
+  /// global requirements when the project is self-sufficient.
   /// Shown as a warning so a fresh machine without the toolchain is guided
   /// to install it before tasks fail with obscure spawn errors.
-  fn environment_tools(&self) -> Vec<(&'static str, &'static str, &'static str)> {
+  fn environment_tools(&self, _dir: &Path) -> Vec<(&'static str, &'static str, &'static str)> {
     Vec::new()
   }
 }
@@ -75,6 +88,9 @@ impl KindRegistry {
         Box::new(node::NodeKind),
         Box::new(rust::RustKind),
         Box::new(python::PythonKind),
+        Box::new(go::GoKind),
+        Box::new(maven::MavenKind),
+        Box::new(gradle::GradleKind),
       ],
     }
   }
@@ -108,6 +124,13 @@ impl KindRegistry {
       .map(|k| k.as_ref())
       .unwrap_or(self.kinds[0].as_ref())
   }
+
+  /// True when any registered kind recognizes a manifest in `dir`.
+  /// Single source of truth for directory scanning (no manifest list to
+  /// keep in sync in `commands.rs`).
+  pub fn has_any_manifest(&self, dir: &Path) -> bool {
+    self.kinds.iter().any(|k| k.has_manifest(dir))
+  }
 }
 
 /// Convenience: detect through the global registry.
@@ -130,22 +153,26 @@ mod tests {
 
     // npm / pnpm scripts: `pm run <script>`
     for pm in ["npm", "pnpm"] {
-      let spec = kind.task_spec("dev", pm).unwrap();
+      let spec = kind.task_spec(dummy_dir(), "dev", pm).unwrap();
       assert_eq!(spec.program, pm_shim(pm));
       assert_eq!(spec.args, vec!["run", "dev"]);
     }
 
     // yarn scripts: `yarn <script>` (no `run`)
-    let spec = kind.task_spec("dev", "yarn").unwrap();
+    let spec = kind.task_spec(dummy_dir(), "dev", "yarn").unwrap();
     assert_eq!(spec.args, vec!["dev"]);
 
     // install task
-    let spec = kind.task_spec("install", "pnpm").unwrap();
+    let spec = kind.task_spec(dummy_dir(), "install", "pnpm").unwrap();
     assert_eq!(spec.args, vec!["install"]);
 
     // invalid pm / pseudo-comment script names rejected
-    assert!(kind.task_spec("dev", "bun").is_err());
-    assert!(kind.task_spec("//comment", "npm").is_err());
+    assert!(kind.task_spec(dummy_dir(), "dev", "bun").is_err());
+    assert!(kind.task_spec(dummy_dir(), "//comment", "npm").is_err());
+  }
+
+  fn dummy_dir() -> &'static Path {
+    Path::new(".")
   }
 
   fn pm_shim(pm: &str) -> String {
@@ -171,7 +198,7 @@ mod tests {
       ("test", vec!["test"]),
     ];
     for (script, expected) in cases {
-      let spec = kind.task_spec(script, "cargo").unwrap();
+      let spec = kind.task_spec(dummy_dir(), script, "cargo").unwrap();
       assert_eq!(spec.program, "cargo");
       assert_eq!(spec.args, *expected);
       assert!(spec
@@ -181,11 +208,11 @@ mod tests {
     }
 
     // install == fetch
-    let spec = kind.task_spec("install", "cargo").unwrap();
+    let spec = kind.task_spec(dummy_dir(), "install", "cargo").unwrap();
     assert_eq!(spec.args, vec!["fetch"]);
 
     // unknown task rejected
-    assert!(kind.task_spec("foo", "cargo").is_err());
+    assert!(kind.task_spec(dummy_dir(), "foo", "cargo").is_err());
   }
 
   #[test]
@@ -233,18 +260,18 @@ mod tests {
     let kind = reg.kind_for("python");
 
     // sync == install equivalent
-    let spec = kind.task_spec("sync", "uv").unwrap();
+    let spec = kind.task_spec(dummy_dir(), "sync", "uv").unwrap();
     assert_eq!(spec.program, "uv");
     assert_eq!(spec.args, vec!["sync"]);
-    let spec = kind.task_spec("install", "uv").unwrap();
+    let spec = kind.task_spec(dummy_dir(), "install", "uv").unwrap();
     assert_eq!(spec.args, vec!["sync"]);
 
     // entry point task: `uv run <name>`
-    let spec = kind.task_spec("app", "uv").unwrap();
+    let spec = kind.task_spec(dummy_dir(), "app", "uv").unwrap();
     assert_eq!(spec.args, vec!["run", "app"]);
 
     // invalid names rejected
-    assert!(kind.task_spec("//bad", "uv").is_err());
+    assert!(kind.task_spec(dummy_dir(), "//bad", "uv").is_err());
 
     // detection: entries + pytest picked up
     let dir = std::env::temp_dir().join("pl_kind_test_python");
@@ -273,5 +300,147 @@ mod tests {
     assert!(detect_project(&tool_only).is_err());
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&tool_only);
+  }
+
+  #[test]
+  fn go_task_spec_and_detection() {
+    let reg = node();
+    let kind = reg.kind_for("go");
+
+    // task catalogue
+    let spec = kind.task_spec(dummy_dir(), "run", "go").unwrap();
+    assert_eq!(spec.program, "go");
+    assert_eq!(spec.args, vec!["run", "."]);
+    let spec = kind.task_spec(dummy_dir(), "build", "go").unwrap();
+    assert_eq!(spec.args, vec!["build", "./..."]);
+    let spec = kind.task_spec(dummy_dir(), "test", "go").unwrap();
+    assert_eq!(spec.args, vec!["test", "./..."]);
+
+    // install == mod download
+    let spec = kind.task_spec(dummy_dir(), "install", "go").unwrap();
+    assert_eq!(spec.args, vec!["mod", "download"]);
+
+    // unknown task rejected
+    assert!(kind.task_spec(dummy_dir(), "foo", "go").is_err());
+
+    // detection: module path short name
+    let dir = std::env::temp_dir().join("pl_kind_test_go");
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(
+      dir.join("go.mod"),
+      "module github.com/sogrey/demo-go\n\ngo 1.22\n",
+    )
+    .unwrap();
+    let project = detect_project(&dir).unwrap().unwrap();
+    assert_eq!(project.project_type, "go");
+    assert_eq!(project.name, "demo-go");
+    let names: Vec<&str> = project.scripts.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(names.contains(&"run"));
+    assert!(names.contains(&"build"));
+    assert!(names.contains(&"test"));
+    assert!(names.contains(&"vet"));
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn maven_task_spec_and_detection() {
+    let reg = node();
+    let kind = reg.kind_for("maven");
+
+    let mvn_prog = if cfg!(windows) { "mvn.cmd" } else { "mvn" };
+
+    // plain project: package / test only (no Spring Boot → no run task)
+    let dir = std::env::temp_dir().join("pl_kind_test_maven");
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(
+      dir.join("pom.xml"),
+      r#"<?xml version="1.0"?><project><artifactId>demo-svc</artifactId></project>"#,
+    )
+    .unwrap();
+    let project = detect_project(&dir).unwrap().unwrap();
+    assert_eq!(project.project_type, "maven");
+    assert_eq!(project.name, "demo-svc");
+    let names: Vec<&str> = project.scripts.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(!names.contains(&"run"));
+    assert!(names.contains(&"package"));
+    assert!(names.contains(&"test"));
+
+    let spec = kind.task_spec(&dir, "package", "mvn").unwrap();
+    assert_eq!(spec.program, mvn_prog);
+    assert_eq!(spec.args, vec!["package", "-DskipTests"]);
+    let spec = kind.task_spec(&dir, "test", "mvn").unwrap();
+    assert_eq!(spec.args, vec!["test"]);
+    // run without Spring Boot is rejected
+    assert!(kind.task_spec(&dir, "run", "mvn").is_err());
+    assert!(kind.task_spec(&dir, "foo", "mvn").is_err());
+
+    // install == dependency resolve
+    let spec = kind.task_spec(&dir, "install", "mvn").unwrap();
+    assert_eq!(spec.args, vec!["dependency:resolve"]);
+
+    // Spring Boot project gains `mvn spring-boot:run`
+    std::fs::write(
+      dir.join("pom.xml"),
+      r#"<project><artifactId>demo-web</artifactId><dependency>spring-boot-starter-web</dependency></project>"#,
+    )
+    .unwrap();
+    let project = detect_project(&dir).unwrap().unwrap();
+    let names: Vec<&str> = project.scripts.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(names.contains(&"run"));
+    let spec = kind.task_spec(&dir, "run", "mvn").unwrap();
+    assert_eq!(spec.args, vec!["spring-boot:run"]);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn gradle_task_spec_and_wrapper_requirement() {
+    let reg = node();
+    let kind = reg.kind_for("gradle");
+
+    let wrapper = if cfg!(windows) {
+      "gradlew.bat"
+    } else {
+      "gradlew"
+    };
+
+    // project with wrapper + Spring Boot plugin
+    let dir = std::env::temp_dir().join("pl_kind_test_gradle");
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(dir.join("settings.gradle"), "rootProject.name = 'demo-app'\n").unwrap();
+    std::fs::write(
+      dir.join("build.gradle"),
+      "plugins { id 'org.springframework.boot' version '3.2.0' }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join(wrapper), "@echo off\n").unwrap();
+
+    let project = detect_project(&dir).unwrap().unwrap();
+    assert_eq!(project.project_type, "gradle");
+    assert_eq!(project.name, "demo-app");
+    let names: Vec<&str> = project.scripts.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(names.contains(&"run"));
+    assert!(names.contains(&"build"));
+    assert!(names.contains(&"test"));
+
+    // tasks always run through the project's own wrapper
+    let spec = kind.task_spec(&dir, "build", "gradle").unwrap();
+    assert!(spec.program.ends_with(wrapper));
+    assert!(Path::new(&spec.program).is_file());
+    assert_eq!(spec.args, vec!["build"]);
+    let spec = kind.task_spec(&dir, "run", "gradle").unwrap();
+    assert_eq!(spec.args, vec!["bootRun"]);
+
+    // install == dependency tree resolve
+    let spec = kind.task_spec(&dir, "install", "gradle").unwrap();
+    assert_eq!(spec.args, vec!["dependencies"]);
+
+    // wrapper self-sufficiency: no global tool required
+    assert!(kind.environment_tools(&dir).is_empty());
+
+    // missing wrapper: start rejected with a helpful message
+    let _ = std::fs::remove_file(dir.join(wrapper));
+    assert!(kind.task_spec(&dir, "build", "gradle").is_err());
+    assert!(!kind.environment_tools(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

@@ -55,11 +55,20 @@ const MEMORY_WARN_LOAD_PERCENT = 85
 export function isHeavyScript(script: string): boolean {
   const s = script.trim().toLowerCase()
   if (!s) return false
-  if (s === 'build' || s === 'compile' || s === 'bundle' || s === 'typecheck' || s === 'tsc') {
-    return true
-  }
   // Rust tasks: check / clippy / test are compile-class; run is not.
-  if (s === 'check' || s === 'clippy' || s === 'test') {
+  // Go / Maven / Gradle tasks reuse the same keys (build / test / package).
+  if (
+    s === 'build' ||
+    s === 'compile' ||
+    s === 'bundle' ||
+    s === 'typecheck' ||
+    s === 'tsc' ||
+    s === 'check' ||
+    s === 'clippy' ||
+    s === 'test' ||
+    s === 'package' ||
+    s === 'assemble'
+  ) {
     return true
   }
   // e.g. build-dev, build:prod, vue-build — but not "rebuild-cache" false positives from "build" substring OK for packaging
@@ -84,7 +93,7 @@ export interface EnvToolStatus {
   hint: string
 }
 
-export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'cargo' | 'uv'
+export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'cargo' | 'uv' | 'go' | 'mvn' | 'gradle'
 
 const DEFAULT_PACKAGE_MANAGER: PackageManager = 'npm'
 
@@ -129,22 +138,28 @@ export function defaultCustomCommandLabel(command: string): string {
     : oneLine
 }
 
-/** Normalized project type key ('node' | 'rust' | 'python'; legacy configs → node). */
-export type ProjectTypeKey = 'node' | 'rust' | 'python'
+/** Normalized project type key ('node' | 'rust' | … ; legacy configs → node). */
+export type ProjectTypeKey = 'node' | 'rust' | 'python' | 'go' | 'maven' | 'gradle'
 
 export function normalizeProjectType(t: unknown): ProjectTypeKey {
-  if (t === 'rust' || t === 'python') return t
+  if (t === 'rust' || t === 'python' || t === 'go' || t === 'maven' || t === 'gradle') return t
   return 'node'
+}
+
+/** Fixed runner per non-node kind; node projects keep their detected pm. */
+function fixedPackageManager(t: ProjectTypeKey): PackageManager | null {
+  if (t === 'rust') return 'cargo'
+  if (t === 'python') return 'uv'
+  if (t === 'go') return 'go'
+  if (t === 'maven') return 'mvn'
+  if (t === 'gradle') return 'gradle'
+  return null
 }
 
 export function sanitizeProjectScripts(project: Project): Project {
   const projectType = normalizeProjectType(project.projectType)
-  const pm: PackageManager =
-    projectType === 'rust'
-      ? 'cargo'
-      : projectType === 'python'
-        ? 'uv'
-        : normalizePackageManager(project.packageManager)
+  const fixed = fixedPackageManager(projectType)
+  const pm: PackageManager = fixed ?? normalizePackageManager(project.packageManager)
   return {
     ...project,
     projectType,
@@ -155,9 +170,7 @@ export function sanitizeProjectScripts(project: Project): Project {
 
 export function packageManagerFor(project: Project): PackageManager {
   const t = normalizeProjectType(project.projectType)
-  if (t === 'rust') return 'cargo'
-  if (t === 'python') return 'uv'
-  return normalizePackageManager(project.packageManager)
+  return fixedPackageManager(t) ?? normalizePackageManager(project.packageManager)
 }
 
 /** Framework label shown as a badge next to the project name. */
@@ -165,6 +178,8 @@ export function projectTypeBadge(project: Project): string {
   const t = normalizeProjectType(project.projectType)
   if (t === 'rust') return 'Rust'
   if (t === 'python') return 'Python'
+  if (t === 'go') return 'Go'
+  if (t === 'maven' || t === 'gradle') return 'Java'
   // Node projects: name the UI/framework stack when we can detect it,
   // otherwise fall back to plain "Node.js".
   const raw = project.scripts.map(([, cmd]) => `${cmd}`).join(' ')
@@ -178,11 +193,19 @@ export function projectTypeBadge(project: Project): string {
   return 'Node.js'
 }
 
+/** Badge CSS class per project type (theme variant selectors). */
+export function projectTypeBadgeClass(project: Project): string {
+  return normalizeProjectType(project.projectType)
+}
+
 /** Long label under the detail title: framework + package manager / build tool. */
 export function projectTypeLabel(project: Project): string {
   const t = normalizeProjectType(project.projectType)
   if (t === 'rust') return 'Rust · Cargo'
   if (t === 'python') return 'Python · uv'
+  if (t === 'go') return 'Go · Go Modules'
+  if (t === 'maven') return 'Java · Maven'
+  if (t === 'gradle') return 'Java · Gradle'
   return `${projectTypeBadge(project)} · ${packageManagerFor(project)}`
 }
 
@@ -539,9 +562,9 @@ export const useProjectStore = defineStore('project', () => {
         erroredRuns.value.delete(runId)
         const id = result.project_id || runId
         const epoch = nextEpoch(id)
-        // Rust / Python tasks read better as their full command in lists/toasts.
+        // Non-node tasks read better as their full command in lists/toasts.
         const label =
-          project.projectType === 'rust' || project.projectType === 'python'
+          project.projectType && project.projectType !== 'node'
             ? project.scripts.find(([name]) => name === script)?.[1]
             : undefined
         runningRuns.value.set(id, {
@@ -649,15 +672,19 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   /** Check toolchain presence for a kind once per session (node / cargo / uv …). */
-  async function checkEnvironment(projectType: string): Promise<EnvToolStatus[]> {
+  async function checkEnvironment(projectType: string, path?: string): Promise<EnvToolStatus[]> {
     const key = normalizeProjectType(projectType)
-    const cached = envChecks.value.get(key)
+    // Cache per project: kinds like Gradle decide requirements from the dir
+    // (wrapper present = nothing needed globally).
+    const cacheKey = path ? `${key}:${path}` : key
+    const cached = envChecks.value.get(cacheKey)
     if (cached) return cached
     try {
       const list = await invoke<EnvToolStatus[]>('check_kind_environment', {
         projectType: key,
+        path,
       })
-      envChecks.value.set(key, list)
+      envChecks.value.set(cacheKey, list)
       return list
     } catch {
       // Check is a convenience only — degrade silently.
@@ -665,9 +692,10 @@ export const useProjectStore = defineStore('project', () => {
     }
   }
 
-  function missingEnvTools(projectType: string): EnvToolStatus[] {
+  function missingEnvTools(projectType: string, path?: string): EnvToolStatus[] {
     const key = normalizeProjectType(projectType)
-    return (envChecks.value.get(key) || []).filter((t) => !t.found)
+    const cacheKey = path ? `${key}:${path}` : key
+    return (envChecks.value.get(cacheKey) || []).filter((t) => !t.found)
   }
 
   /** Scan installed IDEs once; subsequent calls reuse the cached list. */
@@ -839,7 +867,9 @@ export const useProjectStore = defineStore('project', () => {
     try {
       const result = await invoke<Project | null>('scan_project', { path })
       if (!result) {
-        toastWarning('未识别到可管理的项目（缺少 package.json / Cargo.toml）')
+        toastWarning(
+          '未识别到可管理的项目（支持 package.json / Cargo.toml / pyproject.toml / go.mod / pom.xml / build.gradle）'
+        )
         return
       }
       const existingIndex = projects.value.findIndex((p) => p.path === result.path)
