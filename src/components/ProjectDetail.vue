@@ -12,6 +12,7 @@ import {
 import ScriptListSection from './project-detail/ScriptListSection.vue'
 import NodeKindPanel from './project-detail/kinds/NodeKindPanel.vue'
 import RustKindPanel from './project-detail/kinds/RustKindPanel.vue'
+import PythonKindPanel from './project-detail/kinds/PythonKindPanel.vue'
 import { toastSuccess, toastError } from '@/utils/toast'
 import { open } from '@tauri-apps/plugin-shell'
 
@@ -41,19 +42,31 @@ const projectPackageManager = computed({
   },
 })
 
-const scriptListHint = computed(() =>
-  isRust.value
-    ? 'Rust 常用 cargo 任务；run 类不限流，build / check / clippy 类超出并发自动排队。日志在右侧查看'
-    : `可同时启动多个脚本；仅 build 类有并发上限（默认 ${store.heavyConcurrencyLimit}，超出排队）。dev/start 等不限。日志在右侧查看`
+const kindSectionTitle = computed(() =>
+  isRust.value ? '构建工具' : isPython.value ? '包管理' : '包管理器'
 )
 
+const scriptListHint = computed(() => {
+  if (isPython.value) {
+    return 'Python 常用 uv 任务；入口命令与测试可直接启动（不限流）。日志在右侧查看'
+  }
+  return isRust.value
+    ? 'Rust 常用 cargo 任务；run 类不限流，build / check / clippy 类超出并发自动排队。日志在右侧查看'
+    : `可同时启动多个脚本；仅 build 类有并发上限（默认 ${store.heavyConcurrencyLimit}，超出排队）。dev/start 等不限。日志在右侧查看`
+})
+
 const refreshScriptsTitle = computed(() =>
-  isRust.value ? '重新读取 Cargo.toml' : '重新读取 package.json 中的脚本'
+  isRust.value
+    ? '重新读取 Cargo.toml'
+    : isPython.value
+      ? '重新读取 pyproject.toml'
+      : '重新读取 package.json 中的脚本'
 )
 
 const runningScripts = computed(() => store.runningScriptsFor(props.project.path))
 const isAnyRunning = computed(() => runningScripts.value.length > 0)
 const isRust = computed(() => props.project.projectType === 'rust')
+const isPython = computed(() => props.project.projectType === 'python')
 const selectedIdeLabel = computed(() => {
   const ide = store.installedIdes.find((i) => i.id === selectedIdeId.value)
   return ide?.name ?? 'IDE'
@@ -357,7 +370,7 @@ async function handleRemove() {
               <h2 class="project-name">{{ project.name }}</h2>
               <span
                 class="type-badge"
-                :class="project.projectType === 'rust' ? 'rust' : 'node'"
+                :class="project.projectType === 'rust' ? 'rust' : project.projectType === 'python' ? 'python' : 'node'"
                 :title="projectTypeBadge(project) + ' 项目'"
               >
                 {{ projectTypeBadge(project) }}
@@ -503,9 +516,14 @@ async function handleRemove() {
         </div>
 
         <div class="section">
-          <h3 class="section-title">{{ isRust ? '构建工具' : '包管理器' }}</h3>
+          <h3 class="section-title">{{ kindSectionTitle }}</h3>
           <RustKindPanel
             v-if="isRust"
+            :install-running="isScriptRunning('install')"
+            @install="handleInstall"
+          />
+          <PythonKindPanel
+            v-else-if="isPython"
             :install-running="isScriptRunning('install')"
             @install="handleInstall"
           />
@@ -661,6 +679,12 @@ async function handleRemove() {
   border-color: rgba(251, 146, 60, 0.45);
   background: rgba(251, 146, 60, 0.12);
   color: #fb923c;
+}
+
+.type-badge.python {
+  border-color: rgba(56, 132, 255, 0.5);
+  background: rgba(56, 132, 255, 0.12);
+  color: #5b9bd5;
 }
 
 .type-arch-label {

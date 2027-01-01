@@ -7,9 +7,9 @@ export interface Project {
   name: string
   path: string
   scripts: [string, string][]
-  /** Framework kind: node (Vue/React/… via package.json) or rust (Cargo). */
-  projectType?: 'node' | 'rust'
-  /** Per-project preference; detected from package.json / Cargo.toml. */
+  /** Project kind: node (package.json), rust (Cargo.toml) or python (pyproject.toml). */
+  projectType?: ProjectTypeKey
+  /** Per-project preference; detected from package.json / Cargo.toml / pyproject.toml. */
   packageManager?: PackageManager
 }
 
@@ -84,7 +84,7 @@ export interface EnvToolStatus {
   hint: string
 }
 
-export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'cargo'
+export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'cargo' | 'uv'
 
 const DEFAULT_PACKAGE_MANAGER: PackageManager = 'npm'
 
@@ -129,25 +129,42 @@ export function defaultCustomCommandLabel(command: string): string {
     : oneLine
 }
 
+/** Normalized project type key ('node' | 'rust' | 'python'; legacy configs → node). */
+export type ProjectTypeKey = 'node' | 'rust' | 'python'
+
+export function normalizeProjectType(t: unknown): ProjectTypeKey {
+  if (t === 'rust' || t === 'python') return t
+  return 'node'
+}
+
 export function sanitizeProjectScripts(project: Project): Project {
-  const projectType = project.projectType === 'rust' ? 'rust' : 'node'
+  const projectType = normalizeProjectType(project.projectType)
+  const pm: PackageManager =
+    projectType === 'rust'
+      ? 'cargo'
+      : projectType === 'python'
+        ? 'uv'
+        : normalizePackageManager(project.packageManager)
   return {
     ...project,
     projectType,
-    packageManager:
-      projectType === 'rust' ? 'cargo' : normalizePackageManager(project.packageManager),
+    packageManager: pm,
     scripts: project.scripts.filter(([name]) => isListedScriptName(name)),
   }
 }
 
 export function packageManagerFor(project: Project): PackageManager {
-  if (project.projectType === 'rust') return 'cargo'
+  const t = normalizeProjectType(project.projectType)
+  if (t === 'rust') return 'cargo'
+  if (t === 'python') return 'uv'
   return normalizePackageManager(project.packageManager)
 }
 
 /** Framework label shown as a badge next to the project name. */
 export function projectTypeBadge(project: Project): string {
-  if (project.projectType === 'rust') return 'Rust'
+  const t = normalizeProjectType(project.projectType)
+  if (t === 'rust') return 'Rust'
+  if (t === 'python') return 'Python'
   // Node projects: name the UI/framework stack when we can detect it,
   // otherwise fall back to plain "Node.js".
   const raw = project.scripts.map(([, cmd]) => `${cmd}`).join(' ')
@@ -163,9 +180,10 @@ export function projectTypeBadge(project: Project): string {
 
 /** Long label under the detail title: framework + package manager / build tool. */
 export function projectTypeLabel(project: Project): string {
-  const pm = packageManagerFor(project)
-  if (project.projectType === 'rust') return 'Rust · Cargo'
-  return `${projectTypeBadge(project)} · ${pm}`
+  const t = normalizeProjectType(project.projectType)
+  if (t === 'rust') return 'Rust · Cargo'
+  if (t === 'python') return 'Python · uv'
+  return `${projectTypeBadge(project)} · ${packageManagerFor(project)}`
 }
 
 /** One running script instance (a project may have several). */
@@ -521,9 +539,9 @@ export const useProjectStore = defineStore('project', () => {
         erroredRuns.value.delete(runId)
         const id = result.project_id || runId
         const epoch = nextEpoch(id)
-        // Rust tasks read better as their full cargo command in lists/toasts.
+        // Rust / Python tasks read better as their full command in lists/toasts.
         const label =
-          project.projectType === 'rust'
+          project.projectType === 'rust' || project.projectType === 'python'
             ? project.scripts.find(([name]) => name === script)?.[1]
             : undefined
         runningRuns.value.set(id, {
@@ -630,9 +648,9 @@ export const useProjectStore = defineStore('project', () => {
     return result
   }
 
-  /** Check toolchain presence for a kind once per session (node / cargo …). */
+  /** Check toolchain presence for a kind once per session (node / cargo / uv …). */
   async function checkEnvironment(projectType: string): Promise<EnvToolStatus[]> {
-    const key = projectType === 'rust' ? 'rust' : 'node'
+    const key = normalizeProjectType(projectType)
     const cached = envChecks.value.get(key)
     if (cached) return cached
     try {
@@ -648,7 +666,7 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   function missingEnvTools(projectType: string): EnvToolStatus[] {
-    const key = projectType === 'rust' ? 'rust' : 'node'
+    const key = normalizeProjectType(projectType)
     return (envChecks.value.get(key) || []).filter((t) => !t.found)
   }
 
@@ -922,10 +940,10 @@ export const useProjectStore = defineStore('project', () => {
   async function setProjectPackageManager(path: string, pm: PackageManager) {
     const idx = projects.value.findIndex((p) => p.path === path)
     if (idx < 0) return
-    // Rust projects are cargo-only; the pm selector is not rendered for them.
-    if (projects.value[idx].projectType === 'rust') return
+    // Rust / Python projects use a fixed tool; no pm selector is rendered.
+    const t = normalizeProjectType(projects.value[idx].projectType)
+    if (t !== 'node') return
     const next = normalizePackageManager(pm)
-    if (next === 'cargo') return
     if (projects.value[idx].packageManager === next) return
     projects.value[idx] = { ...projects.value[idx], packageManager: next }
     await persistConfig()

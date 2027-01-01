@@ -18,6 +18,7 @@ use std::path::Path;
 use crate::commands::Project;
 
 pub mod node;
+pub mod python;
 pub mod rust;
 
 /// Description of how to spawn one task of a project kind.
@@ -70,7 +71,11 @@ pub struct KindRegistry {
 impl KindRegistry {
   fn new() -> Self {
     KindRegistry {
-      kinds: vec![Box::new(node::NodeKind), Box::new(rust::RustKind)],
+      kinds: vec![
+        Box::new(node::NodeKind),
+        Box::new(rust::RustKind),
+        Box::new(python::PythonKind),
+      ],
     }
   }
 
@@ -220,5 +225,53 @@ mod tests {
     assert!(detect_project(&ws).is_err());
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&ws);
+  }
+
+  #[test]
+  fn python_task_spec_and_detection() {
+    let reg = KindRegistry::get();
+    let kind = reg.kind_for("python");
+
+    // sync == install equivalent
+    let spec = kind.task_spec("sync", "uv").unwrap();
+    assert_eq!(spec.program, "uv");
+    assert_eq!(spec.args, vec!["sync"]);
+    let spec = kind.task_spec("install", "uv").unwrap();
+    assert_eq!(spec.args, vec!["sync"]);
+
+    // entry point task: `uv run <name>`
+    let spec = kind.task_spec("app", "uv").unwrap();
+    assert_eq!(spec.args, vec!["run", "app"]);
+
+    // invalid names rejected
+    assert!(kind.task_spec("//bad", "uv").is_err());
+
+    // detection: entries + pytest picked up
+    let dir = std::env::temp_dir().join("pl_kind_test_python");
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(
+      dir.join("pyproject.toml"),
+      "[project]\nname = \"mytool\"\n\n[project.scripts]\nmytool = \"mytool.cli:main\"\n\n[dependency-groups]\ndev = [\"pytest\"]\n",
+    )
+    .unwrap();
+    let project = detect_project(&dir).unwrap().unwrap();
+    assert_eq!(project.project_type, "python");
+    assert_eq!(project.name, "mytool");
+    let names: Vec<&str> = project.scripts.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(names.contains(&"sync"));
+    assert!(names.contains(&"mytool"));
+    assert!(names.contains(&"test"));
+
+    // tool-only pyproject.toml (no project section) is not detected
+    let tool_only = std::env::temp_dir().join("pl_kind_test_python_tool");
+    let _ = std::fs::create_dir_all(&tool_only);
+    std::fs::write(
+      tool_only.join("pyproject.toml"),
+      "[tool.black]\nline-length = 88\n",
+    )
+    .unwrap();
+    assert!(detect_project(&tool_only).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&tool_only);
   }
 }

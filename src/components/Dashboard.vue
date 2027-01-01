@@ -392,7 +392,7 @@ function handleClearError(runId: string) {
               <h3 class="project-name">{{ project.name }}</h3>
               <span
                 class="type-badge"
-                :class="project.projectType === 'rust' ? 'rust' : 'node'"
+                :class="project.projectType === 'rust' ? 'rust' : project.projectType === 'python' ? 'python' : 'node'"
                 :title="projectTypeBadge(project) + ' 项目'"
               >
                 {{ projectTypeBadge(project) }}
@@ -1294,6 +1294,12 @@ function handleClearError(runId: string) {
   border-color: rgba(251, 146, 60, 0.45);
   background: rgba(251, 146, 60, 0.12);
   color: #fb923c;
+}
+
+.type-badge.python {
+  border-color: rgba(56, 132, 255, 0.5);
+  background: rgba(56, 132, 255, 0.12);
+  color: #5b9bd5;
 }
 
 .project-path {

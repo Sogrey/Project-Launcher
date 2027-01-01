@@ -539,13 +539,19 @@ fn scan_directory_recursive(dir: &Path, depth: usize, max_depth: usize) -> Vec<P
 
     if path.is_dir() {
       if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        if name == "node_modules" || name == "target" || name.starts_with('.') {
+        if name == "node_modules"
+          || name == "target"
+          || name == ".venv"
+          || name == "venv"
+          || name.starts_with('.')
+        {
           continue;
         }
       }
 
-      let has_manifest =
-        path.join("package.json").is_file() || path.join("Cargo.toml").is_file();
+      let has_manifest = path.join("package.json").is_file()
+        || path.join("Cargo.toml").is_file()
+        || path.join("pyproject.toml").is_file();
       if has_manifest {
         if let Ok(Some(project)) = project_from_dir(&path) {
           projects.push(project);
@@ -717,6 +723,8 @@ pub(crate) fn ensure_program_available(program: &str) -> Result<(), String> {
     "Yarn（npm install -g yarn，或 https://yarnpkg.com）"
   } else if program == "cargo" {
     "Rust 工具链（https://rustup.rs）"
+  } else if program == "uv" {
+    "uv（https://docs.astral.sh/uv/，或 pip install uv）"
   } else {
     "请安装对应开发环境后重试"
   };
