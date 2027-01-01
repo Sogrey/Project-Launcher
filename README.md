@@ -17,10 +17,11 @@
 - **脚本过滤** — 自动忽略 `package.json` 里以 `//`、`#`、`@` 等非法字符开头的“注释脚本”
 - **一键启停 / install** — 支持 npm / pnpm / yarn（按项目自动检测：`packageManager` 字段 → 锁文件 → 默认 npm）；可停单脚本、停项目全部脚本、一键全停
 - **Rust 项目支持** — 含 `Cargo.toml` 的目录自动识别为 Rust 项目：内置 `cargo run / check / build / clippy / test` 等任务与 `cargo fetch` 下载依赖；build·check·clippy 类同样走并发限流排队
-- **项目类型徽标** — 项目列表与详情抽屉的名称旁显示开发框架类型徽标（Rust、Vue、Next、React、Node.js 等，按脚本内容推断）；详情页附「框架 · 包管理器/构建工具」标签，快速识别项目类型
+- **Python 项目支持（uv）** — 含 `pyproject.toml` 的目录自动识别为 Python 项目：`uv sync` 安装依赖、`[project.scripts]` 入口命令直接运行、依赖含 pytest 时提供测试任务；未安装 uv 时提示安装
+- **项目类型徽标** — 项目列表与详情抽屉的名称旁显示开发框架类型徽标（Rust、Python、Vue、Next、React、Node.js 等，按脚本内容推断）；详情页附「框架 · 包管理器/构建工具」标签，快速识别项目类型
 - **智能日志焦点** — 点击中间列查看对应日志；批量启动时不会抢当前焦点（`focusRunIfIdle`）
 - **彩色实时日志** — xterm.js + ResizeObserver；端口按脚本从日志中提取并隔离显示
-- **可选目录导入** — 扫描某根目录下的 `package.json` / `Cargo.toml` 并入当前工作区
+- **可选目录导入** — 扫描某根目录下的 `package.json` / `Cargo.toml` / `pyproject.toml` 并入当前工作区
 - **系统托盘** — 关闭窗口最小化到托盘，托盘菜单可一键全停
 
 ## 技术栈
@@ -126,6 +127,15 @@ npm run tauri:build    # 打包桌面应用
 - 项目名取自 `Cargo.toml` 的 `[package] name`，无则回退为目录名
 - 运行、停止、日志、异常、「停止全部」与 Node 项目完全一致；日志自动着色（`CARGO_TERM_COLOR=always`）
 
+### Python 项目（uv）
+
+- 目录含 `pyproject.toml`（且有 `[project]` / `[tool.poetry]` / `[tool.uv]` 段）且无 `package.json` / `Cargo.toml` 时识别为 Python 项目
+- 「安装依赖」= `uv sync`（创建/更新 `.venv` 并安装依赖）
+- 任务集按项目自动生成：`uv sync` + 每个 `[project.scripts]` 入口命令（`uv run <名>`）+ 依赖含 pytest 时的 `uv run pytest`；均不限流
+- 项目名取自 `pyproject.toml` 的 `[project] name`，无则回退为目录名
+- 未安装 uv 时打开抽屉会提示安装（https://docs.astral.sh/uv/）；运行其他任意命令可走「自定义命令」
+- 目录扫描会跳过 `.venv` / `venv`
+
 ## 项目结构
 
 ```
@@ -133,8 +143,14 @@ Project-Launcher/
 ├── src/
 │   ├── components/
 │   │   ├── Dashboard.vue        # 三栏看板 + 工作区 + 右侧日志/异常
-│   │   ├── ProjectDetail.vue    # 项目管理抽屉（无内嵌日志）
-│   │   └── LogPanel.vue         # xterm 日志面板
+│   │   ├── ProjectDetail.vue    # 项目管理抽屉（编排壳，按类型挂载 kind 面板）
+│   │   ├── LogPanel.vue         # xterm 日志面板
+│   │   └── project-detail/
+│   │       ├── ScriptListSection.vue  # 脚本列表（类型无关公共区块）
+│   │       └── kinds/                 # 各类型面板（新增类型加一个组件）
+│   │           ├── NodeKindPanel.vue
+│   │           ├── RustKindPanel.vue
+│   │           └── PythonKindPanel.vue
 │   ├── stores/project.ts        # 工作区 / 项目 / 多进程运行状态
 │   ├── style.css                # 全局科技风主题与网格底纹
 │   ├── utils/toast.ts
@@ -142,7 +158,12 @@ Project-Launcher/
 │   └── main.ts
 ├── src-tauri/
 │   ├── src/
-│   │   ├── commands.rs          # IPC：扫描 / 启停 / 配置
+│   │   ├── commands.rs          # IPC 薄壳：进程管理 / 扫描路由 / 配置
+│   │   ├── project_kinds/       # 类型适配器注册表（新增类型加一个模块）
+│   │   │   ├── mod.rs           #   trait + KindRegistry
+│   │   │   ├── node.rs
+│   │   │   ├── rust.rs
+│   │   │   └── python.rs
 │   │   └── main.rs
 │   └── tauri.conf.json
 ├── package.json

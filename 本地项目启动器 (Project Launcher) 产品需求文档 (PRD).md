@@ -100,7 +100,9 @@
 | 4.8 | 从该脚本日志提取端口并跳转浏览器 | ✅ | 按 run 隔离 |
 | 4.9 | 应用重启后自动恢复上次运行中的进程 | ⬜ | V2 |
 | 4.10 | Rust 项目运行（cargo） | ✅ | `Cargo.toml`（且无 `package.json`）识别为 Rust：run / run --release（不限流）+ check / build / build --release / clippy / test（限流）；install ⇒ `cargo fetch` |
-| 4.11 | 目录扫描跳过 `target` | ✅ | Rust 构建产物目录不入扫描 |
+| 4.11 | 目录扫描跳过 `target` / `.venv` / `venv` | ✅ | 构建产物与虚拟环境不入扫描 |
+| 4.12 | Python 项目运行（uv） | ✅ | `pyproject.toml`（且有 [project]/[tool.poetry]/[tool.uv] 段）识别为 Python：`uv sync`、`[project.scripts]` 入口命令、pytest；均不限流 |
+| 4.13 | 开发环境自检 | ✅ | spawn 前 which 校验 + 抽屉警告横幅；工具清单随 kind 声明（node/cargo/uv） |
 
 ### 5. 日志体验
 
@@ -188,11 +190,11 @@
 
 ### 规划 · 多类型项目支持（V2 主线）
 
-现状：Node.js（`package.json`）与 Rust（`Cargo.toml`）两类已交付（v1.2.x 起）。扩展按批次推进，采用 **类型注册表 + 适配器** 架构，每类项目自成模块、互不耦合：
+现状：Node.js（`package.json`）、Rust（`Cargo.toml`）、Python（`pyproject.toml` + uv）三类已交付；**类型注册表 + 适配器架构已落地**（`src-tauri/src/project_kinds/` + `src/components/project-detail/kinds/`），每类项目自成模块、互不耦合。扩展按批次推进：
 
 | 批次 | 类型 | 识别特征 | 任务集 | 备注 |
 |------|------|----------|--------|------|
-| P1 | Python（uv） | `pyproject.toml` / `requirements.txt` | `uv run` / `uv sync` / pytest | 徽标 Python；检测 `.venv` 指向的解释器 |
+| ✅ | Python（uv） | `pyproject.toml` | `uv sync` / 入口命令 / pytest | 已交付（v1.3.x）；未装 uv 时提示安装 |
 | P1 | Go | `go.mod` | `go run .` / `go build` / `go test ./...` | build/test 走限流 |
 | P1 | Java · Maven | `pom.xml` | `mvn spring-boot:run` / `mvn package` / `mvn test` | run 任务可从启动类推断 |
 | P1 | Java · Gradle | `build.gradle(.kts)` | `gradlew bootRun` / `gradlew build` | 用项目自带 gradlew，不依赖全局安装 |
