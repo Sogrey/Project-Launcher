@@ -7,8 +7,9 @@ use tauri::{
   Manager,
 };
 
-mod commands;
-mod ide;
+pub mod commands;
+pub mod ide;
+pub mod project_kinds;
 
 fn main() {
   tauri::Builder::default()

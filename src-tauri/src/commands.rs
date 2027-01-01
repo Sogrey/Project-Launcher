@@ -13,6 +13,8 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_store::StoreExt;
 
+use crate::project_kinds::{detect_project, KindRegistry, TaskSpec};
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -23,8 +25,6 @@ lazy_static::lazy_static! {
   static ref PORT_URL_RE: Regex =
     Regex::new(r"(?i)(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{2,5})").unwrap();
   static ref PORT_FALLBACK_RE: Regex = Regex::new(r":(\d{4,5})\b").unwrap();
-  // First `name = "…"` key in Cargo.toml (the [package] section in practice).
-  static ref CARGO_NAME_RE: Regex = Regex::new(r#"(?m)^\s*name\s*=\s*\"([^\"]+)\""#).unwrap();
 }
 
 const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
@@ -192,7 +192,7 @@ fn lock_processes() -> MutexGuard<'static, HashMap<String, Child>> {
     .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn path_to_string(path: &Path) -> String {
+pub(crate) fn path_to_string(path: &Path) -> String {
   let s = path.to_string_lossy().to_string();
   #[cfg(windows)]
   {
@@ -259,7 +259,7 @@ fn run_id_from(path: &str, script: &str) -> String {
   format!("{}@{}", project_id_from_path(path), script)
 }
 
-fn project_name_from_path(path: &Path) -> String {
+pub(crate) fn project_name_from_path(path: &Path) -> String {
   path
     .file_name()
     .and_then(|n| n.to_str())
@@ -304,12 +304,8 @@ fn is_pseudo_comment_script_key(name: &str) -> bool {
 
 /// Authoritative runnable script name check (scan + start/stop).
 /// Keep in sync with frontend `isListedScriptName` in `src/stores/project.ts`.
-fn is_listed_script_name(name: &str) -> bool {
+pub(crate) fn is_listed_script_name(name: &str) -> bool {
   !is_pseudo_comment_script_key(name) && is_valid_script(name.trim())
-}
-
-fn is_valid_package_manager(pm: &str) -> bool {
-  matches!(pm, "npm" | "pnpm" | "yarn" | "cargo")
 }
 
 fn strip_ansi(input: &str) -> String {
@@ -334,28 +330,6 @@ fn extract_port_from_line(line: &str) -> Option<String> {
   }
 
   None
-}
-
-fn pm_program(package_manager: &str) -> &'static str {
-  #[cfg(windows)]
-  {
-    match package_manager {
-      "pnpm" => "pnpm.cmd",
-      "yarn" => "yarn.cmd",
-      // cargo.exe resolves via PATHEXT without the .cmd shim npm/pnpm need.
-      "cargo" => "cargo",
-      _ => "npm.cmd",
-    }
-  }
-  #[cfg(not(windows))]
-  {
-    match package_manager {
-      "pnpm" => "pnpm",
-      "yarn" => "yarn",
-      "cargo" => "cargo",
-      _ => "npm",
-    }
-  }
 }
 
 fn kill_process_tree(child: &mut Child) {
@@ -429,46 +403,6 @@ fn default_package_manager() -> String {
 
 fn default_project_type() -> String {
   "node".to_string()
-}
-
-/// Fixed cargo task catalogue shown as the "script list" for Rust projects.
-/// Keys must satisfy SCRIPT_RE (they become part of runId);
-/// values are the display command. Mirror of `cargo_script_args`.
-fn rust_script_actions() -> Vec<(String, String)> {
-  vec![
-    ("run".to_string(), "cargo run".to_string()),
-    ("run-release".to_string(), "cargo run --release".to_string()),
-    ("check".to_string(), "cargo check".to_string()),
-    ("build".to_string(), "cargo build".to_string()),
-    (
-      "build-release".to_string(),
-      "cargo build --release".to_string()
-    ),
-    ("clippy".to_string(), "cargo clippy".to_string()),
-    ("test".to_string(), "cargo test".to_string()),
-  ]
-}
-
-/// Map a rust task key to `cargo` args (mirror of `rust_script_actions`).
-fn cargo_script_args(script: &str) -> Option<Vec<&'static str>> {
-  match script {
-    "run" => Some(vec!["run"]),
-    "run-release" => Some(vec!["run", "--release"]),
-    "check" => Some(vec!["check"]),
-    "build" => Some(vec!["build"]),
-    "build-release" => Some(vec!["build", "--release"]),
-    "clippy" => Some(vec!["clippy"]),
-    "test" => Some(vec!["test"]),
-    _ => None,
-  }
-}
-
-/// Package name from `[package] name = "…"`; falls back to the dir name.
-fn cargo_package_name(path: &Path, content: &str) -> String {
-  CARGO_NAME_RE
-    .captures(content)
-    .map(|c| c[1].to_string())
-    .unwrap_or_else(|| project_name_from_path(path))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -563,32 +497,9 @@ pub(crate) fn detect_package_manager_for_dir(start: &Path) -> String {
   default_package_manager()
 }
 
-fn project_from_dir(path: &Path) -> Option<Project> {
-  if path.join("package.json").is_file() {
-    let scripts = parse_package_json(path)?;
-    Some(Project {
-      name: project_name_from_path(path),
-      path: path_to_string(path),
-      scripts,
-      project_type: "node".to_string(),
-      package_manager: detect_package_manager_for_dir(path),
-    })
-  } else if path.join("Cargo.toml").is_file() {
-    // Skip cargo workspace roots without their own [package].
-    let content = std::fs::read_to_string(path.join("Cargo.toml")).ok()?;
-    if !content.contains("[package]") {
-      return None;
-    }
-    Some(Project {
-      name: cargo_package_name(path, &content),
-      path: path_to_string(path),
-      scripts: rust_script_actions(),
-      project_type: "rust".to_string(),
-      package_manager: "cargo".to_string(),
-    })
-  } else {
-    None
-  }
+/// Detect via the kind registry (node > rust > …).
+fn project_from_dir(path: &Path) -> Result<Option<Project>, String> {
+  detect_project(path)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -598,7 +509,7 @@ pub struct StartResult {
   pub project_id: String,
 }
 
-fn parse_package_json(path: &Path) -> Option<Vec<(String, String)>> {
+pub(crate) fn parse_package_json(path: &Path) -> Option<Vec<(String, String)>> {
   let content = std::fs::read_to_string(path.join("package.json")).ok()?;
   let json: serde_json::Value = serde_json::from_str(&content).ok()?;
   let scripts = json.get("scripts")?.as_object()?;
@@ -636,7 +547,7 @@ fn scan_directory_recursive(dir: &Path, depth: usize, max_depth: usize) -> Vec<P
       let has_manifest =
         path.join("package.json").is_file() || path.join("Cargo.toml").is_file();
       if has_manifest {
-        if let Some(project) = project_from_dir(&path) {
+        if let Ok(Some(project)) = project_from_dir(&path) {
           projects.push(project);
         }
       } else {
@@ -775,22 +686,7 @@ fn reap_and_emit_exit(app: &AppHandle, project_id: &str) {
 #[tauri::command]
 pub fn scan_project(path: String) -> Result<Option<Project>, String> {
   let dir = validate_dir_path(&path)?;
-
-  if dir.join("package.json").is_file() {
-    return match project_from_dir(&dir) {
-      Some(p) => Ok(Some(p)),
-      None => Err("package.json 存在但无法解析 scripts".to_string()),
-    };
-  }
-
-  if dir.join("Cargo.toml").is_file() {
-    return match project_from_dir(&dir) {
-      Some(p) => Ok(Some(p)),
-      None => Err("Cargo.toml 存在但无法解析（缺少 [package] 段？）".to_string()),
-    };
-  }
-
-  Ok(None)
+  detect_project(&dir)
 }
 
 #[tauri::command]
@@ -806,44 +702,39 @@ pub fn detect_package_manager(path: String) -> Result<String, String> {
   Ok(detect_package_manager_for_dir(&dir))
 }
 
-#[tauri::command]
-pub fn start_project(
+/// Validate + spawn a kind task spec and track the child process.
+/// `path` decides the kind via its manifest; `fail_prefix` customizes the
+/// spawn-error message (启动 / 安装启动).
+fn spawn_kind_task(
   app_handle: AppHandle,
-  path: String,
-  script: String,
-  package_manager: String,
+  validated_path: &Path,
+  script: &str,
+  package_manager: &str,
+  fail_prefix: &str,
 ) -> StartResult {
-  let validated_path = match validate_dir_path(&path) {
-    Ok(p) => p,
+  let project_id = run_id_from(&path_to_string(validated_path), script);
+
+  // Route through the kind registry (node / rust / …).
+  let kind = if let Ok(Some(project)) = detect_project(validated_path) {
+    KindRegistry::get().kind_for(&project.project_type)
+  } else {
+    // Manifest gone since last scan: still allow stop-by-runId paths,
+    // fall back to node semantics (script whitelist below rejects garbage).
+    KindRegistry::get().kind_for("node")
+  };
+
+  let spec: TaskSpec = match kind.task_spec(script, package_manager) {
+    Ok(s) => s,
     Err(message) => {
       return StartResult {
         success: false,
         message,
-        project_id: run_id_from(&path, &script),
+        project_id,
       };
     }
   };
 
-  if !is_listed_script_name(&script) {
-    return StartResult {
-      success: false,
-      message: "非法脚本名：已过滤注释/元数据类脚本（//、#、@ 等），且须以字母数字或 _ 开头"
-        .to_string(),
-      project_id: run_id_from(&path, &script),
-    };
-  }
-
-  let project_id = run_id_from(&path, &script);
-
-  if !is_valid_package_manager(&package_manager) {
-    return StartResult {
-      success: false,
-      message: "不支持的包管理器".to_string(),
-      project_id,
-    };
-  }
-
-  if let Err(message) = precheck_can_start(&project_id, &script) {
+  if let Err(message) = precheck_can_start(&project_id, script) {
     return StartResult {
       success: false,
       message,
@@ -851,36 +742,14 @@ pub fn start_project(
     };
   }
 
-  let program = pm_program(&package_manager);
-  let mut cmd = Command::new(program);
-  match package_manager.as_str() {
-    "cargo" => {
-      let args = match cargo_script_args(&script) {
-        Some(a) => a,
-        None => {
-          return StartResult {
-            success: false,
-            message: "不支持的 cargo 任务".to_string(),
-            project_id,
-          };
-        }
-      };
-      for a in args {
-        cmd.arg(a);
-      }
-      // Cargo ignores FORCE_COLOR; use its own env switch for colorful logs.
-      cmd.env("CARGO_TERM_COLOR", "always");
-    }
-    "yarn" => {
-      cmd.arg(&script);
-    }
-    _ => {
-      cmd.arg("run").arg(&script);
-    }
-  }
-  let workdir = path_to_string(&validated_path);
+  let mut cmd = Command::new(spec.program);
+  cmd.args(&spec.args);
+  let workdir = path_to_string(validated_path);
   cmd.current_dir(&workdir);
   cmd.env("FORCE_COLOR", "1");
+  for (key, value) in &spec.envs {
+    cmd.env(key, value);
+  }
   cmd.stdin(Stdio::null());
   cmd.stdout(Stdio::piped());
   cmd.stderr(Stdio::piped());
@@ -899,7 +768,7 @@ pub fn start_project(
     Err(e) => {
       return StartResult {
         success: false,
-        message: format!("启动失败: {}", e),
+        message: format!("{}失败: {}", fail_prefix, e),
         project_id,
       };
     }
@@ -915,9 +784,41 @@ pub fn start_project(
 
   StartResult {
     success: true,
-    message: "项目已启动".to_string(),
+    message: spec.started_message,
     project_id,
   }
+}
+
+#[tauri::command]
+pub fn start_project(
+  app_handle: AppHandle,
+  path: String,
+  script: String,
+  package_manager: String,
+) -> StartResult {
+  // Reject invalid names before path validation so the error carries the
+  // friendly message even for missing dirs.
+  if !is_listed_script_name(&script) && script != "install" {
+    return StartResult {
+      success: false,
+      message: "非法脚本名：已过滤注释/元数据类脚本（//、#、@ 等），且须以字母数字或 _ 开头"
+        .to_string(),
+      project_id: run_id_from(&path, &script),
+    };
+  }
+
+  let validated_path = match validate_dir_path(&path) {
+    Ok(p) => p,
+    Err(message) => {
+      return StartResult {
+        success: false,
+        message,
+        project_id: run_id_from(&path, &script),
+      };
+    }
+  };
+
+  spawn_kind_task(app_handle, &validated_path, &script, &package_manager, "启动")
 }
 
 #[tauri::command]
@@ -937,76 +838,8 @@ pub fn install_project(
       };
     }
   };
-  let project_id = run_id_from(&path, &script);
 
-  if !is_valid_package_manager(&package_manager) {
-    return StartResult {
-      success: false,
-      message: "不支持的包管理器".to_string(),
-      project_id,
-    };
-  }
-
-  if let Err(message) = precheck_can_start(&project_id, &script) {
-    return StartResult {
-      success: false,
-      message,
-      project_id,
-    };
-  }
-
-  let program = pm_program(&package_manager);
-  let mut cmd = Command::new(program);
-  match package_manager.as_str() {
-    // Rust "install" equivalent: fetch registry deps without compiling.
-    "cargo" => {
-      cmd.arg("fetch");
-      cmd.env("CARGO_TERM_COLOR", "always");
-    }
-    _ => {
-      cmd.arg("install");
-    }
-  }
-  let workdir = path_to_string(&validated_path);
-  cmd.current_dir(&workdir);
-  cmd.env("FORCE_COLOR", "1");
-  cmd.stdin(Stdio::null());
-  cmd.stdout(Stdio::piped());
-  cmd.stderr(Stdio::piped());
-
-  #[cfg(windows)]
-  cmd.creation_flags(spawn_creation_flags());
-
-  #[cfg(unix)]
-  {
-    use std::os::unix::process::CommandExt;
-    cmd.process_group(0);
-  }
-
-  let child = match cmd.spawn() {
-    Ok(c) => c,
-    Err(e) => {
-      return StartResult {
-        success: false,
-        message: format!("安装启动失败: {}", e),
-        project_id,
-      };
-    }
-  };
-
-  if let Err(message) = begin_tracked_process(app_handle, project_id.clone(), child) {
-    return StartResult {
-      success: false,
-      message,
-      project_id,
-    };
-  }
-
-  StartResult {
-    success: true,
-    message: "依赖安装已开始".to_string(),
-    project_id,
-  }
+  spawn_kind_task(app_handle, &validated_path, &script, &package_manager, "安装启动")
 }
 
 /// Build a shell that runs one user-authored command inside the project dir.
