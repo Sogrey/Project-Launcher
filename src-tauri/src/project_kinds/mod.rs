@@ -51,6 +51,14 @@ pub trait ProjectKind: Send + Sync {
   /// Build the spawn spec for a task key (`run` / `dev` / `install` …).
   /// `Err` = the key is not a valid task of this kind.
   fn task_spec(&self, script: &str, package_manager: &str) -> Result<TaskSpec, String>;
+
+  /// Tools that must exist on this machine for the kind to run at all.
+  /// (program to resolve on PATH, display name, install hint).
+  /// Shown as a warning so a fresh machine without the toolchain is guided
+  /// to install it before tasks fail with obscure spawn errors.
+  fn environment_tools(&self) -> Vec<(&'static str, &'static str, &'static str)> {
+    Vec::new()
+  }
 }
 
 /// Detection / routing registry. Order matters: first match wins

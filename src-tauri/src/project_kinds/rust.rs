@@ -89,6 +89,10 @@ impl ProjectKind for RustKind {
     "Cargo.toml 存在但无法解析（缺少 [package] 段？）".to_string()
   }
 
+  fn environment_tools(&self) -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![("cargo", "Rust 工具链", "https://rustup.rs")]
+  }
+
   fn task_spec(&self, script: &str, _package_manager: &str) -> Result<TaskSpec, String> {
     if script == "install" {
       // Rust "install" equivalent: download deps without compiling.

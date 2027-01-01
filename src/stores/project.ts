@@ -77,6 +77,13 @@ export interface InstalledIde {
   path: string
 }
 
+/** Toolchain availability for a project kind (Rust backend `which` check). */
+export interface EnvToolStatus {
+  tool: string
+  found: boolean
+  hint: string
+}
+
 export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'cargo'
 
 const DEFAULT_PACKAGE_MANAGER: PackageManager = 'npm'
@@ -228,6 +235,8 @@ export const useProjectStore = defineStore('project', () => {
   const idesReady = ref(false)
   const idesLoading = ref(false)
   let idesLoadPromise: Promise<void> | null = null
+  /** Toolchain presence per project kind — checked once per session. */
+  const envChecks = ref<Map<string, EnvToolStatus[]>>(new Map())
   /** Packaging tasks waiting for a free concurrency slot. */
   const heavyQueue = ref<QueuedRun[]>([])
   const heavyConcurrencyLimit = ref(DEFAULT_HEAVY_CONCURRENCY)
@@ -619,6 +628,28 @@ export const useProjectStore = defineStore('project', () => {
       void drainHeavyQueue()
     }
     return result
+  }
+
+  /** Check toolchain presence for a kind once per session (node / cargo …). */
+  async function checkEnvironment(projectType: string): Promise<EnvToolStatus[]> {
+    const key = projectType === 'rust' ? 'rust' : 'node'
+    const cached = envChecks.value.get(key)
+    if (cached) return cached
+    try {
+      const list = await invoke<EnvToolStatus[]>('check_kind_environment', {
+        projectType: key,
+      })
+      envChecks.value.set(key, list)
+      return list
+    } catch {
+      // Check is a convenience only — degrade silently.
+      return []
+    }
+  }
+
+  function missingEnvTools(projectType: string): EnvToolStatus[] {
+    const key = projectType === 'rust' ? 'rust' : 'node'
+    return (envChecks.value.get(key) || []).filter((t) => !t.found)
   }
 
   /** Scan installed IDEs once; subsequent calls reuse the cached list. */
@@ -1227,6 +1258,8 @@ export const useProjectStore = defineStore('project', () => {
     refreshAllProjectsFromDisk,
     refreshProjectPackageManager,
     todayStartCount,
+    checkEnvironment,
+    missingEnvTools,
     totalProjects,
     runningCount,
     erroredCount,

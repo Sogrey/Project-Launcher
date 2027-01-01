@@ -59,6 +59,10 @@ impl ProjectKind for NodeKind {
     "package.json 存在但无法解析 scripts".to_string()
   }
 
+  fn environment_tools(&self) -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![("node", "Node.js", "https://nodejs.org")]
+  }
+
   fn task_spec(&self, script: &str, package_manager: &str) -> Result<TaskSpec, String> {
     if script == "install" {
       if !is_valid_pm(package_manager) {

@@ -23,6 +23,7 @@ fn main() {
       commands::start_project,
       commands::install_project,
       commands::start_custom_command,
+      commands::check_kind_environment,
       commands::stop_project,
       commands::stop_scripts_for_path,
       commands::stop_all_projects,

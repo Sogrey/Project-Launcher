@@ -162,7 +162,11 @@ watch(
 
 onMounted(() => {
   void loadInstalledIdes()
+  // Warn early on a fresh machine without the toolchain (node / cargo …).
+  void store.checkEnvironment(props.project.projectType ?? 'node')
 })
+
+const missingEnv = computed(() => store.missingEnvTools(props.project.projectType ?? 'node'))
 
 async function openUrl(port: string) {
   await open(`http://localhost:${port}`)
@@ -421,6 +425,15 @@ async function handleRemove() {
       </div>
 
       <div class="detail-body">
+        <div v-if="missingEnv.length > 0" class="env-warning">
+          <div class="env-warning-title">开发环境未就绪</div>
+          <p class="env-warning-text">
+            未检测到 {{ missingEnv.map((t) => t.tool).join('、') }}——请先安装配置后再启动任务：
+            <span v-for="t in missingEnv" :key="t.tool" class="env-warning-hint">
+              {{ t.tool }} → {{ t.hint }}
+            </span>
+          </p>
+        </div>
         <div class="section status-section">
           <h3 class="section-title">运行状态</h3>
           <div class="status-table-wrap">
@@ -817,6 +830,35 @@ async function handleRemove() {
   font-size: 12px;
   color: rgba(186, 210, 240, 0.45);
   margin: -4px 0 12px;
+}
+
+/* Fresh-machine toolchain warning shown at the top of the drawer */
+.env-warning {
+  background: rgba(251, 191, 36, 0.08);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.env-warning-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #fbbf24;
+  margin-bottom: 4px;
+}
+
+.env-warning-text {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(186, 210, 240, 0.75);
+  line-height: 1.6;
+}
+
+.env-warning-hint {
+  display: inline-block;
+  margin-right: 10px;
+  color: #fbbf24;
+  font-family: 'JetBrains Mono', Consolas, monospace;
 }
 
 .status-table-wrap {

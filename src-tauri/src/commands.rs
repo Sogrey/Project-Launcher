@@ -702,6 +702,54 @@ pub fn detect_package_manager(path: String) -> Result<String, String> {
   Ok(detect_package_manager_for_dir(&dir))
 }
 
+/// Resolve a program on PATH (Windows: via PATHEXT). On failure return a
+/// friendly install hint instead of a raw spawn error, so a fresh machine
+/// without the toolchain tells the user what to set up.
+pub(crate) fn ensure_program_available(program: &str) -> Result<(), String> {
+  if which::which(program).is_ok() {
+    return Ok(());
+  }
+  let hint = if program == "node" || program.starts_with("npm") {
+    "Node.js（https://nodejs.org）"
+  } else if program.starts_with("pnpm") {
+    "pnpm（npm install -g pnpm，或 https://pnpm.io）"
+  } else if program.starts_with("yarn") {
+    "Yarn（npm install -g yarn，或 https://yarnpkg.com）"
+  } else if program == "cargo" {
+    "Rust 工具链（https://rustup.rs）"
+  } else {
+    "请安装对应开发环境后重试"
+  };
+  Err(format!(
+    "未检测到「{}」，请先安装配置开发环境：{}",
+    program, hint
+  ))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvToolStatus {
+  pub tool: String,
+  pub found: bool,
+  pub hint: String,
+}
+
+/// Report toolchain availability for a project kind so the UI can warn
+/// before the user tries to start anything.
+#[tauri::command]
+pub fn check_kind_environment(project_type: String) -> Vec<EnvToolStatus> {
+  let kind = KindRegistry::get().kind_for(&project_type);
+  kind
+    .environment_tools()
+    .into_iter()
+    .map(|(program, display, hint)| EnvToolStatus {
+      tool: display.to_string(),
+      found: which::which(program).is_ok(),
+      hint: hint.to_string(),
+    })
+    .collect()
+}
+
 /// Validate + spawn a kind task spec and track the child process.
 /// `path` decides the kind via its manifest; `fail_prefix` customizes the
 /// spawn-error message (启动 / 安装启动).
@@ -733,6 +781,16 @@ fn spawn_kind_task(
       };
     }
   };
+
+  // Environment guard: a missing toolchain must not surface as a cryptic
+  // spawn error — tell the user what to install first.
+  if let Err(message) = ensure_program_available(spec.program) {
+    return StartResult {
+      success: false,
+      message,
+      project_id,
+    };
+  }
 
   if let Err(message) = precheck_can_start(&project_id, script) {
     return StartResult {
