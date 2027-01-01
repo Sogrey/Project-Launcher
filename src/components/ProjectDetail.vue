@@ -9,6 +9,9 @@ import {
   type PackageManager,
   type Project,
 } from '@/stores/project'
+import ScriptListSection from './project-detail/ScriptListSection.vue'
+import NodeKindPanel from './project-detail/kinds/NodeKindPanel.vue'
+import RustKindPanel from './project-detail/kinds/RustKindPanel.vue'
 import { toastSuccess, toastError } from '@/utils/toast'
 import { open } from '@tauri-apps/plugin-shell'
 
@@ -37,6 +40,16 @@ const projectPackageManager = computed({
     void store.setProjectPackageManager(props.project.path, pm)
   },
 })
+
+const scriptListHint = computed(() =>
+  isRust.value
+    ? 'Rust 常用 cargo 任务；run 类不限流，build / check / clippy 类超出并发自动排队。日志在右侧查看'
+    : `可同时启动多个脚本；仅 build 类有并发上限（默认 ${store.heavyConcurrencyLimit}，超出排队）。dev/start 等不限。日志在右侧查看`
+)
+
+const refreshScriptsTitle = computed(() =>
+  isRust.value ? '重新读取 Cargo.toml' : '重新读取 package.json 中的脚本'
+)
 
 const runningScripts = computed(() => store.runningScriptsFor(props.project.path))
 const isAnyRunning = computed(() => runningScripts.value.length > 0)
@@ -478,92 +491,33 @@ async function handleRemove() {
 
         <div class="section">
           <h3 class="section-title">{{ isRust ? '构建工具' : '包管理器' }}</h3>
-          <template v-if="isRust">
-            <p class="section-hint">
-              Rust 项目 · Cargo；任务（run / check / build / clippy / test 等）见下方列表，build·check 类同样受限流排队
-            </p>
-            <button
-              class="install-btn"
-              :class="{ running: isScriptRunning('install') }"
-              title="下载依赖，不编译（cargo fetch）"
-              @click="handleInstall"
-            >
-              {{ isScriptRunning('install') ? '停止 fetch' : 'cargo fetch · 下载依赖' }}
-            </button>
-          </template>
-          <template v-else>
-            <p class="section-hint">优先读取 package.json 的 packageManager；否则看锁文件；都没有则默认 npm</p>
-            <div class="pm-selector">
-              <select v-model="projectPackageManager" class="pm-select-native">
-                <option value="npm">npm</option>
-                <option value="pnpm">pnpm</option>
-                <option value="yarn">yarn</option>
-              </select>
-            </div>
-            <button
-              class="install-btn"
-              :class="{ running: isScriptRunning('install') }"
-              @click="handleInstall"
-            >
-              {{ isScriptRunning('install') ? '停止安装' : `${projectPackageManager} install` }}
-            </button>
-          </template>
+          <RustKindPanel
+            v-if="isRust"
+            :install-running="isScriptRunning('install')"
+            @install="handleInstall"
+          />
+          <NodeKindPanel
+            v-else
+            :package-manager="projectPackageManager"
+            :install-running="isScriptRunning('install')"
+            @update:package-manager="projectPackageManager = $event"
+            @install="handleInstall"
+          />
         </div>
 
-        <div class="section">
-          <div class="section-head">
-            <h3 class="section-title">脚本列表</h3>
-            <button
-              class="refresh-scripts-btn"
-              :disabled="refreshingScripts"
-              :title="isRust ? '重新读取 Cargo.toml' : '重新读取 package.json 中的脚本'"
-              @click="handleRefreshScripts"
-            >
-              {{ refreshingScripts ? '刷新中…' : '刷新' }}
-            </button>
-          </div>
-          <p class="section-hint">
-            {{
-              isRust
-                ? 'Rust 常用 cargo 任务；run 类不限流，build / check / clippy 类超出并发自动排队。日志在右侧查看'
-                : `可同时启动多个脚本；仅 build 类有并发上限（默认 ${store.heavyConcurrencyLimit}，超出排队）。dev/start 等不限。日志在右侧查看`
-            }}
-          </p>
-          <div class="script-list">
-            <div
-              v-for="[name, value] in recommendedScripts"
-              :key="name"
-              class="script-item"
-            >
-              <span
-                class="status-dot"
-                :class="{ running: isScriptRunning(name), queued: isScriptQueued(name) }"
-              ></span>
-              <span class="script-name">{{ name }}</span>
-              <span class="script-value">{{ value }}</span>
-              <button
-                v-if="isScriptRunning(name) && name !== 'install'"
-                class="icon-btn"
-                title="重启"
-                @click="handleRestart(name)"
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-              </button>
-              <button
-                class="icon-btn"
-                :class="{ running: isScriptRunning(name), queued: isScriptQueued(name) }"
-                :title="
-                  isScriptRunning(name) ? '停止' : isScriptQueued(name) ? '取消排队' : '启动'
-                "
-                @click="handleScriptClick(name)"
-              >
-                <svg v-if="isScriptRunning(name)" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
-                <svg v-else-if="isScriptQueued(name)" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
-                <svg v-else width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
-              </button>
-            </div>
-          </div>
-        </div>
+        <ScriptListSection
+          :project="project"
+          :scripts="recommendedScripts"
+          :refreshing="refreshingScripts"
+          :refresh-title="refreshScriptsTitle"
+          :hint="scriptListHint"
+          :is-running="isScriptRunning"
+          :is-queued="isScriptQueued"
+          @refresh="handleRefreshScripts"
+          @start="handleScriptClick"
+          @stop="handleScriptClick"
+          @restart="handleRestart"
+        />
 
         <div class="section">
           <h3 class="section-title">自定义命令</h3>
@@ -859,31 +813,6 @@ async function handleRemove() {
   text-transform: uppercase;
 }
 
-.refresh-scripts-btn {
-  flex-shrink: 0;
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  background: rgba(56, 189, 248, 0.08);
-  color: #7dd3fc;
-  font-size: 12px;
-  font-family: inherit;
-  padding: 3px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  letter-spacing: 0;
-  text-transform: none;
-  font-weight: 600;
-}
-
-.refresh-scripts-btn:hover:not(:disabled) {
-  background: rgba(56, 189, 248, 0.16);
-  border-color: rgba(56, 189, 248, 0.55);
-}
-
-.refresh-scripts-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .section-hint {
   font-size: 12px;
   color: rgba(186, 210, 240, 0.45);
@@ -1097,100 +1026,6 @@ async function handleRemove() {
 
 .port-tag:hover {
   background: rgba(52, 211, 153, 0.22);
-}
-
-.pm-selector {
-  margin-bottom: 10px;
-}
-
-.pm-select-native {
-  width: 100%;
-  padding: 8px 12px;
-  background: rgba(12, 22, 40, 0.8);
-  border: 1px solid rgba(56, 189, 248, 0.22);
-  border-radius: 6px;
-  color: #e8f1ff;
-  font-size: 14px;
-  font-family: inherit;
-  color-scheme: dark;
-}
-
-.pm-select-native option {
-  background-color: #0b1220;
-  color: #e8f1ff;
-}
-
-.install-btn {
-  width: 100%;
-  padding: 10px;
-  background: rgba(56, 189, 248, 0.18);
-  color: #38bdf8;
-  border: 1px solid rgba(56, 189, 248, 0.4);
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
-}
-
-.install-btn:hover {
-  background: rgba(56, 189, 248, 0.28);
-}
-
-.install-btn.running {
-  background: rgba(251, 113, 133, 0.18);
-  color: #fb7185;
-  border-color: rgba(251, 113, 133, 0.4);
-}
-
-.script-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.script-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  background: rgba(12, 22, 40, 0.8);
-  border: 1px solid rgba(56, 189, 248, 0.14);
-  border-radius: 6px;
-}
-
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  background: #64748b;
-  flex-shrink: 0;
-}
-
-.status-dot.running {
-  background: #34d399;
-  box-shadow: 0 0 6px rgba(52, 211, 153, 0.5);
-}
-
-.status-dot.queued {
-  background: #fbbf24;
-  box-shadow: 0 0 6px rgba(251, 191, 36, 0.45);
-}
-
-.script-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: #e8f1ff;
-  min-width: 60px;
-}
-
-.script-value {
-  flex: 1;
-  font-size: 12px;
-  color: rgba(186, 210, 240, 0.45);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 @media (max-width: 640px) {
